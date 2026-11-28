@@ -101,8 +101,33 @@ repo sync frameworks/base packages/apps/Launcher3
 vendor/retro-style/tools/apply-patches.sh check
 ```
 
-If `check` passes, apply and regenerate. If a patch conflicts, apply the series by hand with
-`git am --3way`, resolve each conflict, then regenerate every patch from the resulting commits.
+If `check` passes, apply and regenerate. If a patch conflicts on a Lineage tip, apply the series by
+hand with `git am --3way`, resolve each conflict, then regenerate every patch from the resulting
+commits into `patches/api-<level>/`.
+
+### ROM-specific resolutions (Bliss OS and others)
+
+Some ROMs diverge from the Lineage tip the canonical series targets. Keep the shared
+`patches/api-<level>/` series intact and drop only the failing patches under:
+
+```
+patches/api-<level>-resolutions/<rom>/<project>/NNNN-*.patch
+```
+
+Use the **same basename** as the canonical patch. Each resolution file must still be real
+`git format-patch` output (same subject as the canonical patch so `status` keeps working).
+
+`tools/apply-patches.sh` tries the canonical patch first; on `git am` failure it walks every
+matching file under `api-<level>-resolutions/*/` until one applies. Prefer a ROM with
+`ROM=blissos` (or another folder name). Example for Bliss OS on Android 17:
+
+```sh
+API=37 ROM=blissos vendor/retro-style/tools/apply-patches.sh apply
+```
+
+After resolving a conflict on Bliss: commit in the project, `git format-patch -1 <sha>`, copy the
+file into `patches/api-37-resolutions/blissos/<project>/` with the canonical basename, and leave
+the canonical `patches/api-37/` file unchanged.
 
 ### Verifying
 

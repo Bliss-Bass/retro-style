@@ -65,18 +65,20 @@ Start a topic branch in both projects so `repo sync` keeps your commits apart fr
 repo start retro-style frameworks/base packages/apps/Launcher3
 ```
 
-See which patches are missing, try them in a throwaway worktree, then apply:
+See which patches are missing, try them in a throwaway worktree, then apply. On Android 17 set
+`API=37` (both repos also ship `api-36`). Dual Shade has no api-37 series (flags + overlay only).
 
 ```sh
-vendor/dual-shade/tools/apply-patches.sh check && vendor/dual-shade/tools/apply-patches.sh apply
-vendor/retro-style/tools/apply-patches.sh status
-vendor/retro-style/tools/apply-patches.sh check
-vendor/retro-style/tools/apply-patches.sh apply
+API=37 vendor/dual-shade/tools/apply-patches.sh status   # no-op / nothing to do on api-37
+API=37 ROM=blissos vendor/retro-style/tools/apply-patches.sh status
+API=37 ROM=blissos vendor/retro-style/tools/apply-patches.sh check
+API=37 ROM=blissos vendor/retro-style/tools/apply-patches.sh apply
 ```
 
-`apply` runs `git am --3way`, so each patch becomes a real commit with its original message. If a
-patch conflicts (upstream changed the same lines), git stops: fix the files, `git add` them, run
-`git am --continue`, then run `apply` again for the rest.
+`apply` runs `git am --3way` per patch, so each one becomes a real commit with its original
+message. If the canonical patch conflicts, the script tries matching files under
+`patches/api-37-resolutions/<rom>/` (see [PATCHES.md](PATCHES.md#rom-specific-resolutions-bliss-os-and-others)).
+If none stick, fix by hand, commit, and drop a format-patch into that ROM's resolutions folder.
 
 **Check:** `vendor/retro-style/tools/apply-patches.sh status` lists every patch as `[applied]`.
 

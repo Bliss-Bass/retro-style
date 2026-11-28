@@ -4,43 +4,67 @@
 #
 # Apply retro-style's patches to the projects they change.
 #
-# The patches live in patches/api-<API>/<project path>/NNNN-*.patch: one set per Android API
-# level (api-36 is Android 16, api-37 is Android 17), one folder per git project in your tree
-# (for example patches/api-37/frameworks/base -> <tree>/frameworks/base). They are `git
-# format-patch` output, so `git am` turns each one back into a commit with its author, date and
-# message.
+# Canonical patches live in patches/api-<API>/<project path>/NNNN-*.patch.
+# ROM-specific conflict resolutions live beside that set:
+#
+#   patches/api-<API>-resolutions/<rom>/<project path>/NNNN-*.patch
+#
+# When a canonical patch fails `git am --3way`, the script walks every matching
+# resolution file (same basename) under api-<API>-resolutions/*/ and tries them
+# until one applies. Set ROM=<name> (e.g. ROM=blissos) to try that ROM's folder
+# first; other ROMs are still tried afterward.
 #
 # Usage (from anywhere):
-#   vendor/retro-style/tools/apply-patches.sh status   # which patches each project already has
-#   vendor/retro-style/tools/apply-patches.sh check    # dry run in a throwaway worktree
-#   vendor/retro-style/tools/apply-patches.sh apply    # git am the missing ones
+#   vendor/retro-style/tools/apply-patches.sh status
+#   vendor/retro-style/tools/apply-patches.sh check
+#   vendor/retro-style/tools/apply-patches.sh apply
 #
 # Tip: start a topic branch first so `repo sync` keeps your commits apart from upstream:
 #   repo start retro-style frameworks/base packages/apps/Launcher3
 #
-# Environment: TOP=<tree root> (default: two levels above this repo, i.e. vendor/retro-style).
-#              API=<level> picks the patch set (default: the only api-* set, if there is one).
+# Environment: TOP=<tree root> (default: two levels above this repo).
+#              API=<level> picks the patch set (default: the only non-resolutions api-* set).
+#              ROM=<name> prefers patches/api-<API>-resolutions/<name>/ on conflicts.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
 TOP="${TOP:-$(cd "$here/../.." && pwd)}"
+
+api_dirs() {
+	local d base
+	for d in "$here"/patches/api-*/; do
+		[ -d "$d" ] || continue
+		base=$(basename "$d")
+		case "$base" in
+		*-resolutions) continue ;;
+		esac
+		printf '%s\n' "${d%/}"
+	done
+}
+
 if [ -n "${API:-}" ]; then
 	patches="$here/patches/api-$API"
 else
-	sets=("$here"/patches/api-*/)
-	if [ "${#sets[@]}" -ne 1 ] || [ ! -d "${sets[0]}" ]; then
-		echo "Set API=<level> to pick a patch set: $(cd "$here/patches" && echo api-*)" >&2
+	mapfile -t sets < <(api_dirs)
+	if [ "${#sets[@]}" -ne 1 ]; then
+		echo "Set API=<level> to pick a patch set: $(api_dirs | xargs -n1 basename | tr '\n' ' ')" >&2
 		exit 2
 	fi
-	patches="${sets[0]%/}"
+	patches="${sets[0]}"
 fi
-[ -d "$patches" ] || { echo "No patch set at $patches" >&2; exit 2; }
+API_LEVEL=${patches##*/api-}
+resolutions_root="$here/patches/api-${API_LEVEL}-resolutions"
+
+if [ ! -d "$patches" ]; then
+	echo "No patch set at $patches (nothing to do for this API)"
+	exit 0
+fi
 cmd="${1:-status}"
 
 say() { printf '%s\n' "$*"; }
 run() { say "  \$ $*"; "$@"; }
 
-# Every directory under patches/ that holds .patch files is a project path.
+# Every directory under the canonical patch set that holds .patch files is a project path.
 projects() {
 	find "$patches" -name '*.patch' -printf '%h\n' | sort -u | sed "s#^$patches/##"
 }
@@ -52,40 +76,102 @@ subject() { git mailinfo /dev/null /dev/null <"$1" | sed -n 's/^Subject: //p'; }
 # turns that into "not applied".
 applied() { git -C "$1" log --format=%s -n 500 | grep -Fx -- "$(subject "$2")" >/dev/null; }
 
-status() {
-	local project=$1 dir=$TOP/$1 p
-	say "$project:"
-	for p in "$patches/$project"/*.patch; do
-		if applied "$dir" "$p"; then say "  [applied] $(basename "$p")"; else say "  [missing] $(basename "$p")"; fi
+# ROM resolution candidates for a canonical patch path, preferred ROM first.
+resolution_patches() {
+	local project=$1 base=$2 rom_dir d
+	[ -d "$resolutions_root" ] || return 0
+	if [ -n "${ROM:-}" ] && [ -d "$resolutions_root/$ROM/$project" ]; then
+		d="$resolutions_root/$ROM/$project/$base"
+		[ -f "$d" ] && printf '%s\n' "$d"
+	fi
+	for rom_dir in "$resolutions_root"/*/; do
+		[ -d "$rom_dir" ] || continue
+		[ -n "${ROM:-}" ] && [ "$(basename "$rom_dir")" = "$ROM" ] && continue
+		d="$rom_dir$project/$base"
+		[ -f "$d" ] && printf '%s\n' "$d"
 	done
 }
 
-# Apply the whole series to a temporary worktree at the project's HEAD, then remove it. Nothing
-# in your checkout changes.
-check() {
-	local project=$1 dir=$TOP/$1 wt
-	wt=$(mktemp -d)
-	say "$project: checking in a throwaway worktree"
-	run git -C "$dir" worktree add -q --detach "$wt" HEAD
-	if missing_patches "$dir" | xargs -r git -C "$wt" -c user.name=check -c user.email=check@localhost am -q --3way; then
-		say "  OK: every missing patch applies"
-		git -C "$dir" worktree remove --force "$wt"
+status() {
+	local project=$1 dir=$TOP/$1 p base alts
+	say "$project:"
+	for p in "$patches/$project"/*.patch; do
+		base=$(basename "$p")
+		alts=$(resolution_patches "$project" "$base" | wc -l)
+		if applied "$dir" "$p"; then
+			say "  [applied] $base"
+		elif [ "$alts" -gt 0 ]; then
+			say "  [missing] $base ($alts resolution candidate(s))"
+		else
+			say "  [missing] $base"
+		fi
+	done
+}
+
+# Try git am on one patch file. On failure, abort the in-progress am and return non-zero.
+try_am() {
+	local dir=$1 patch=$2 quiet=${3:-}
+	if [ -n "$quiet" ]; then
+		git -C "$dir" -c user.name=check -c user.email=check@localhost am -q --3way "$patch" 2>/dev/null
 	else
-		say "  FAILED: see the conflict above (worktree kept at $wt)"
-		git -C "$wt" am --abort >/dev/null 2>&1 || true
-		return 1
+		git -C "$dir" am --3way "$patch"
 	fi
 }
 
+abort_am() {
+	local dir=$1
+	git -C "$dir" am --abort >/dev/null 2>&1 || true
+}
+
+# Apply one canonical patch, falling back through ROM resolutions on conflict.
+apply_one() {
+	local dir=$1 project=$2 canonical=$3 quiet=${4:-} base alt used
+	base=$(basename "$canonical")
+	if try_am "$dir" "$canonical" "$quiet"; then
+		[ -n "$quiet" ] || say "  applied $base"
+		return 0
+	fi
+	abort_am "$dir"
+	while IFS= read -r alt; do
+		[ -n "$alt" ] || continue
+		used=${alt#"$resolutions_root/"}
+		[ -n "$quiet" ] || say "  retry $base via resolutions/$used"
+		if try_am "$dir" "$alt" "$quiet"; then
+			[ -n "$quiet" ] || say "  applied $base (resolution)"
+			return 0
+		fi
+		abort_am "$dir"
+	done < <(resolution_patches "$project" "$base")
+	say "  FAILED: $base (canonical + all resolutions)"
+	return 1
+}
+
 missing_patches() {
-	local dir=$1 p
-	for p in "$patches/${dir#"$TOP"/}"/*.patch; do
+	local dir=$1 project=${dir#"$TOP"/} p
+	for p in "$patches/$project"/*.patch; do
 		applied "$dir" "$p" || printf '%s\n' "$p"
 	done
 }
 
+# Apply the whole series to a temporary worktree at the project's HEAD, then remove it.
+check() {
+	local project=$1 dir=$TOP/$1 wt p
+	wt=$(mktemp -d)
+	say "$project: checking in a throwaway worktree"
+	run git -C "$dir" worktree add -q --detach "$wt" HEAD
+	for p in $(missing_patches "$dir"); do
+		if ! apply_one "$wt" "$project" "$p" quiet; then
+			say "  FAILED: see conflict for $(basename "$p") (worktree kept at $wt)"
+			abort_am "$wt"
+			return 1
+		fi
+	done
+	say "  OK: every missing patch applies"
+	git -C "$dir" worktree remove --force "$wt"
+}
+
 apply() {
-	local project=$1 dir=$TOP/$1 list
+	local project=$1 dir=$TOP/$1 list p
 	list=$(missing_patches "$dir")
 	if [ -z "$list" ]; then
 		say "$project: already has every patch"
@@ -96,10 +182,9 @@ apply() {
 		return 1
 	fi
 	say "$project: applying $(printf '%s\n' "$list" | wc -l) patch(es)"
-	# --3way falls back to a three-way merge when the context moved a little.
-	# If a patch conflicts: fix the files, `git add` them, then `git am --continue`.
-	# shellcheck disable=SC2086
-	run git -C "$dir" am --3way $list
+	for p in $list; do
+		apply_one "$dir" "$project" "$p" || return 1
+	done
 }
 
 case "$cmd" in
