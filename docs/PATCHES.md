@@ -54,10 +54,11 @@ applied first. On Android 17 Dual Shade is upstream and dual-shade has no `frame
 | 0006 | Keep the system bar tray touchable without app icons | With no app icons showing, the taskbar only took touches over the nav buttons, so taps on the tray fell through. |
 | 0007 | Keep the whole system bar in front of the shade | Opening a panel faded the app icons behind the shade's blur while the buttons stayed on top; on the system bar the whole bar stays in front. |
 | 0008 | Read the applied retro style from Settings.Secure | Switches `RetroSystemBar` from system properties to `retro_ui_applied`. |
-| 0009 | Let the system bar pick its home screen background | `RetroBarBackground`: with `bar_background` set, the system bar draws its own background on the home screen (solid, a 4.x shadow gradient, semi-transparent or transparent) instead of whatever the stock taskbar draws there. Apps keep the stock background. |
+| 0009 | Let the system bar pick its home screen background | `RetroBarBackground`: with `bar_background` set, the system bar draws its own background on home (solid, a 4.x shadow gradient, semi-transparent or transparent) instead of whatever the stock taskbar draws there. Fullscreen apps keep the stock background; desktop freeform is covered by 0022. |
 | 0010 | Keep the volume icon in the KitKat tray without volume buttons | The tray shows a volume icon whenever the bar has no volume buttons next to the nav buttons; KitKat used to leave it out and had no volume control on the bar by default. |
 | 0017 | Scale All Apps overlay blur from retro panel_blur_radius | When `panel_blur=1`, the taskbar All Apps / start overlay max blur follows `panel_blur_radius` from `retro_ui_applied`. |
 | 0018 | Honor panel_blur and panel_color on All Apps background | Opt All Apps into blur when `panel_blur=1` and draw `panel_color` (with alpha) instead of the opaque stock over-blur fill. |
+| 0022 | Keep UI Style bar background under freeform desktop | Draws `RetroBarBackground` in desktop freeform (not only when `!isInApp`); keeps a stock system-bar fill when SmartDock scrim is disabled; does not zero bar alpha while home is only behind freeform. |
 
 ## Maintaining the series
 

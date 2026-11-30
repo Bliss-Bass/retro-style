@@ -35,7 +35,7 @@
     <string name="layout_system_bar">Tablet system bar (pinned bottom bar with nav, apps, and tray)</string>
     <string name="bar_apps">Show apps and running tasks on the tablet system bar</string>
 
-    <string name="section_bar_background">Tablet system bar background on the home screen</string>
+    <string name="section_bar_background">Tablet system bar background on home and desktop</string>
     <string name="bar_background_stock">Stock (as the launcher draws it)</string>
     <string name="bar_background_solid">Solid</string>
     <string name="bar_background_gradient">Shadow gradient (Android 4.x)</string>
