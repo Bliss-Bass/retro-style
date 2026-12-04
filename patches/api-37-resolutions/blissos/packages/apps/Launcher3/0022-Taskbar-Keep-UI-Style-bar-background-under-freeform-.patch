@@ -1,0 +1,143 @@
+From cdf383af046a8c35e4370f112e5b3760c26142ad Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Fri, 4 Dec 2026 11:52:53 +0100
+Subject: [PATCH] Taskbar: Keep UI Style bar background under freeform desktop.
+
+Draw the styled bar fill in desktop freeform as well as home so show_home_behind_desktop does not leave a transparent system bar.
+
+Change-Id: I9356e9447c5f0a03ad84322b9fd4a600aff50883
+---
+ .../launcher3/taskbar/RetroBarBackground.kt   | 26 +++++++++++++------
+ .../taskbar/TaskbarDesktopModeController.kt   |  9 +++++++
+ .../TaskbarLauncherStateController.java       |  6 +++--
+ .../taskbar/TaskbarStashController.java       |  2 +-
+ 4 files changed, 32 insertions(+), 11 deletions(-)
+
+diff --git a/quickstep/src/com/android/launcher3/taskbar/RetroBarBackground.kt b/quickstep/src/com/android/launcher3/taskbar/RetroBarBackground.kt
+index add6de6095..037fe013ee 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/RetroBarBackground.kt
++++ b/quickstep/src/com/android/launcher3/taskbar/RetroBarBackground.kt
+@@ -17,16 +17,16 @@ import android.graphics.Shader
+ import com.android.launcher3.R
+ 
+ /**
+- * The tablet system bar's background on the home screen, from `bar_background` in
+- * [RetroUiApplied]:
++ * The tablet system bar's background on the home screen and over freeform desktop, from
++ * `bar_background` in [RetroUiApplied]:
+  * - `solid`: the bar color (`taskbar_background`, which theme packs recolor), opaque.
+  * - `gradient`: a shadow that fades from clear at the top of the bar to dark at the bottom, as the
+  *   Android 4.x home screen drew behind its navigation buttons.
+  * - `translucent`: the bar color at half opacity, so the wallpaper shows through.
+  * - `transparent`: no background at all; only the wallpaper behind the buttons and tray.
+  *
+- * Unset (or any other value) keeps the stock background, and so does every app: in apps the bar
+- * looks the way it always has.
++ * Unset (or any other value) keeps the stock background. Fullscreen apps (not desktop freeform)
++ * also keep the stock background.
+  */
+ class RetroBarBackground(private val context: TaskbarActivityContext) {
+     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+@@ -34,13 +34,13 @@ class RetroBarBackground(private val context: TaskbarActivityContext) {
+     private var gradientHeight = -1f
+ 
+     /**
+-     * Draws the home screen background into the bottom [height] pixels of [canvas], at
++     * Draws the UI Style bar background into the bottom [height] pixels of [canvas], at
+      * [alpha] (0 to 255, the stock background's current alpha). Returns false when the stock
+      * background should be drawn instead.
+      */
+     fun draw(canvas: Canvas, height: Float, alpha: Int): Boolean {
+         val mode = mode ?: return false
+-        if (context.controllers.taskbarStashController.isInApp) return false
++        if (!shouldDrawStyledBackground()) return false
+         if (mode == MODE_TRANSPARENT || height <= 0f || alpha == 0) return true
+         val top = canvas.height - height
+         when (mode) {
+@@ -74,6 +74,16 @@ class RetroBarBackground(private val context: TaskbarActivityContext) {
+         return true
+     }
+ 
++    /**
++     * Home, and desktop freeform (where home or wallpaper sits behind windows). Fullscreen apps
++     * keep the stock fill; with SmartDock's nav-bar scrim disabled that stock path is empty, so
++     * skipping here is what made freeform look fully transparent.
++     */
++    private fun shouldDrawStyledBackground(): Boolean {
++        if (!context.controllers.taskbarStashController.isInApp) return true
++        return context.isInDesktopMode
++    }
++
+     private fun withAlpha(color: Int, alpha: Int) = (color and 0x00FFFFFF) or (alpha shl 24)
+ 
+     companion object {
+@@ -86,13 +96,13 @@ class RetroBarBackground(private val context: TaskbarActivityContext) {
+         private const val TRANSLUCENT_ALPHA = 0x80
+         private const val GRADIENT_ALPHA = 0xB3
+ 
+-        /** The home screen background mode, or null for the stock one. */
++        /** The styled bar background mode, or null for the stock one. */
+         @JvmStatic
+         val mode: String? by lazy {
+             RetroUiApplied["bar_background"]?.takeIf { RetroSystemBar.isEnabled && it in MODES }
+         }
+ 
+-        /** Whether the system bar draws its own home screen background. */
++        /** Whether the system bar draws its own UI Style background on home / desktop. */
+         @JvmStatic val isActive: Boolean get() = mode != null
+     }
+ }
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarDesktopModeController.kt b/quickstep/src/com/android/launcher3/taskbar/TaskbarDesktopModeController.kt
+index 2212bd2151..f39c251f41 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarDesktopModeController.kt
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarDesktopModeController.kt
+@@ -60,6 +60,15 @@ class TaskbarDesktopModeController(
+     fun isInDesktopModeAndNotInOverview(displayId: Int) =
+         desktopVisibilityController.isInDesktopModeAndNotInOverview(displayId)
+ 
++    override fun onActiveDeskChanged(displayId: Int, newActiveDesk: Int, oldActiveDesk: Int) {
++        if (displayId != taskbarActivityContext.displayId) return
++        if (taskbarActivityContext.isDestroyed) return
++        // Retro UI Style bar fill applies on desktop freeform as well as home.
++        if (RetroBarBackground.isActive) {
++            taskbarActivityContext.dragLayer.invalidate()
++        }
++    }
++
+     override fun onTaskbarCornerRoundingUpdate(
+         doesAnyTaskRequireTaskbarRounding: Boolean,
+         displayId: Int,
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarLauncherStateController.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarLauncherStateController.java
+index 388b0ce425..9a031b98e5 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarLauncherStateController.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarLauncherStateController.java
+@@ -720,9 +720,11 @@ public class TaskbarLauncherStateController {
+             animatorSet.play(taskbarVisibility);
+         }
+ 
+-        // The tablet system bar keeps a background on home when it draws its own (retro-style).
++        // Hotseat-aligned home hides the stock fill; Retro UI Style and desktop freeform keep it.
++        // (show_home_behind_desktop leaves isInLauncher true under freeform — still need a bar fill.)
+         float backgroundAlpha = isInLauncher && isTaskbarAlignedWithHotseat()
+-                && !RetroBarBackground.isActive() ? 0 : 1;
++                && !RetroBarBackground.isActive()
++                && !mControllers.taskbarActivityContext.isInDesktopMode() ? 0 : 1;
+         AnimatedFloat taskbarBgOffset =
+                 mControllers.taskbarDragLayerController.getTaskbarBackgroundOffsetForHome();
+         boolean showTaskbarInLauncher =
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarStashController.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarStashController.java
+index f5db383a73..c9fde2fa21 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarStashController.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarStashController.java
+@@ -1365,7 +1365,7 @@ public class TaskbarStashController implements TaskbarControllers.LoggableTaskba
+ 
+     private void applyState(long duration, @Nullable Runnable postApplyAction) {
+         if (RetroBarBackground.isActive()) {
+-            // Home and apps get different system bar backgrounds; redraw on the switch.
++            // Home/desktop vs fullscreen apps use different system bar fills; redraw on switch.
+             mActivity.getDragLayer().invalidate();
+         }
+         Animator animator = createApplyStateAnimator(duration);
+-- 
+2.53.0
+
