@@ -1,4 +1,4 @@
-From cdf383af046a8c35e4370f112e5b3760c26142ad Mon Sep 17 00:00:00 2001
+From 6473fccfad6c5e154e819c197269be2f0f2222ba Mon Sep 17 00:00:00 2001
 From: electrikjesus <electrikjesus@gmail.com>
 Date: Fri, 4 Dec 2026 11:52:53 +0100
 Subject: [PATCH] Taskbar: Keep UI Style bar background under freeform desktop.
