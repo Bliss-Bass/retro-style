@@ -1,0 +1,47 @@
+From 4b50a12c2fbf382d4916dd67b4e0154ea1a0322f Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Mon, 7 Dec 2026 18:08:15 +0100
+Subject: [PATCH] SystemUI: Use TrayChipManager cap getter methods.
+
+---
+ .../systemui/statusbar/traychips/TrayChipCoordinator.kt       | 2 +-
+ .../android/systemui/statusbar/traychips/TrayChipRegistry.kt  | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipCoordinator.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipCoordinator.kt
+index bd7515b4085b..0e232130f582 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipCoordinator.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipCoordinator.kt
+@@ -146,7 +146,7 @@ constructor(
+         val now = android.os.SystemClock.elapsedRealtime()
+         val last = lastPublishMs[component] ?: 0L
+         // Allow clears immediately; rate-limit non-empty updates.
+-        if (chips.isNotEmpty() && now - last < TrayChipManager.MIN_PUBLISH_INTERVAL_MS) {
++        if (chips.isNotEmpty() && now - last < TrayChipManager.getMinPublishIntervalMs()) {
+             return
+         }
+         lastPublishMs[component] = now
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRegistry.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRegistry.kt
+index 835dfe6fd9af..8640ed36ce96 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRegistry.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRegistry.kt
+@@ -48,7 +48,7 @@ class TrayChipRegistry @Inject constructor() {
+         val published =
+             chips
+                 .filter { it.isVisible }
+-                .take(TrayChipManager.MAX_CHIPS_PER_PROVIDER)
++                .take(TrayChipManager.getMaxChipsPerProvider())
+                 .map {
+                     PublishedTrayChip(
+                         provider = provider,
+@@ -82,6 +82,6 @@ class TrayChipRegistry @Inject constructor() {
+ 
+     private fun rebuild() {
+         _chips.value =
+-            byProvider.values.flatten().take(TrayChipManager.MAX_CHIPS_GLOBAL)
++            byProvider.values.flatten().take(TrayChipManager.getMaxChipsGlobal())
+     }
+ }
+-- 
+2.53.0
+
