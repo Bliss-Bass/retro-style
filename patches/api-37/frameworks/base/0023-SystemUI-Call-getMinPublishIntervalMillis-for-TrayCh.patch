@@ -1,0 +1,26 @@
+From 73d5f6322ae0bf7ff877327107aad5327b6029f9 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Mon, 7 Dec 2026 18:20:20 +0100
+Subject: [PATCH] SystemUI: Call getMinPublishIntervalMillis for TrayChip rate
+ limit.
+
+---
+ .../android/systemui/statusbar/traychips/TrayChipCoordinator.kt | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipCoordinator.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipCoordinator.kt
+index 0e232130f582..f4971a85264b 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipCoordinator.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipCoordinator.kt
+@@ -146,7 +146,7 @@ constructor(
+         val now = android.os.SystemClock.elapsedRealtime()
+         val last = lastPublishMs[component] ?: 0L
+         // Allow clears immediately; rate-limit non-empty updates.
+-        if (chips.isNotEmpty() && now - last < TrayChipManager.getMinPublishIntervalMs()) {
++        if (chips.isNotEmpty() && now - last < TrayChipManager.getMinPublishIntervalMillis()) {
+             return
+         }
+         lastPublishMs[component] = now
+-- 
+2.53.0
+
