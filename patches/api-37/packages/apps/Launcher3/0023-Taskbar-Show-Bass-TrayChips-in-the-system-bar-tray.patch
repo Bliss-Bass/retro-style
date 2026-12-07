@@ -1,0 +1,184 @@
+From 4dd7bff2fc53d9f679ab99dbac20fe84460aaa6a Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Mon, 7 Dec 2026 17:10:29 +0100
+Subject: [PATCH] Taskbar: Show Bass TrayChips in the system bar tray.
+
+Change-Id: I04d093099fba3474a3a1185e414a2e0d01bcdd52
+---
+ .../taskbar/TaskbarSystemTrayView.kt          | 70 +++++++++++++++++++
+ .../quickstep/sysuiconnection/TISBinder.kt    |  5 ++
+ 2 files changed, 75 insertions(+)
+
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt b/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt
+index e2c2c51b9a..6cd972cea5 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt
+@@ -10,6 +10,7 @@
+ package com.android.launcher3.taskbar
+ 
+ import android.app.Notification
++import android.app.PendingIntent
+ import android.content.BroadcastReceiver
+ import android.content.Context
+ import android.content.Intent
+@@ -28,6 +29,7 @@ import android.net.wifi.WifiManager
+ import android.os.BatteryManager
+ import android.os.Bundle
+ import android.service.notification.StatusBarNotification
++import android.util.Log
+ import android.util.TypedValue
+ import android.view.Gravity
+ import android.view.View
+@@ -40,6 +42,7 @@ import com.android.launcher3.notification.NotificationListener
+ import com.android.launcher3.taskbar.TaskbarNavButtonController.BUTTON_NOTIFICATIONS
+ import com.android.launcher3.taskbar.TaskbarNavButtonController.BUTTON_QUICK_SETTINGS
+ import com.android.systemui.shared.recents.StatusBarIconsBundle
++import com.android.systemui.shared.recents.TrayChipsBundle
+ import java.util.function.Consumer
+ 
+ /**
+@@ -67,10 +70,12 @@ class TaskbarSystemTrayView(
+     private val notificationIcons = LinearLayout(context)
+     private val notificationCount = TextView(context)
+     private val systemIcons = LinearLayout(context)
++    private val trayChipIcons = LinearLayout(context)
+     private val networkIcon = ImageView(context)
+     private val batteryIcon = ImageView(context)
+     private val batteryText = TextView(context)
+     private val clock = TextClock(context)
++    private lateinit var trayChipsGroup: LinearLayout
+ 
+     private val notificationCallback =
+         Consumer<Array<StatusBarNotification>> { active ->
+@@ -157,6 +162,10 @@ class TaskbarSystemTrayView(
+         styleIcon(networkIcon, if (kitKat) null else contentColor)
+         systemIcons.orientation = HORIZONTAL
+         systemIcons.gravity = Gravity.CENTER_VERTICAL
++        trayChipIcons.orientation = HORIZONTAL
++        trayChipIcons.gravity = Gravity.CENTER_VERTICAL
++        trayChipsGroup = group(trayChipIcons)
++        trayChipsGroup.visibility = GONE
+         val status = group(systemIcons, networkIcon, batteryIcon, batteryText)
+         status.contentDescription = context.getString(R.string.taskbar_button_quick_settings)
+         status.setOnClickListener { navButtonController.onButtonClick(BUTTON_QUICK_SETTINGS, it) }
+@@ -186,6 +195,7 @@ class TaskbarSystemTrayView(
+             divider.layoutParams = params
+             addView(divider)
+         }
++        addView(trayChipsGroup)
+         addView(status)
+         if (!RetroSystemBar.hasVolumeButtons) {
+             // Volume lives in the tray unless the user put volume buttons next to the nav buttons.
+@@ -220,6 +230,7 @@ class TaskbarSystemTrayView(
+         NotificationListener.addTrayCallback(notificationCallback)
+         trays.add(this)
+         lastStatusBarIcons?.let { showStatusBarIcons(it) }
++        lastTrayChips?.let { showTrayChips(it) }
+     }
+ 
+     override fun onDetachedFromWindow() {
+@@ -290,6 +301,56 @@ class TaskbarSystemTrayView(
+         }
+     }
+ 
++    /** Bass TrayChips from SystemUI's TrayChipCoordinator. */
++    private fun showTrayChips(bundle: Bundle) {
++        val icons =
++            bundle.getParcelableArray(TrayChipsBundle.KEY_ICONS, Icon::class.java) ?: emptyArray()
++        val texts = bundle.getCharSequenceArray(TrayChipsBundle.KEY_TEXTS) ?: emptyArray()
++        val descriptions =
++            bundle.getCharSequenceArray(TrayChipsBundle.KEY_DESCRIPTIONS) ?: emptyArray()
++        val clicks =
++            bundle.getParcelableArray(TrayChipsBundle.KEY_CLICK_INTENTS, PendingIntent::class.java)
++                ?: emptyArray()
++        trayChipIcons.removeAllViews()
++        val count = maxOf(icons.size, texts.size)
++        for (i in 0 until count) {
++            val drawable = icons.getOrNull(i)?.loadDrawable(context)
++            val text = texts.getOrNull(i)
++            if (drawable == null && text.isNullOrEmpty()) continue
++            val chip = LinearLayout(context)
++            chip.orientation = HORIZONTAL
++            chip.gravity = Gravity.CENTER_VERTICAL
++            if (drawable != null) {
++                val view = ImageView(context)
++                view.setImageDrawable(drawable)
++                view.contentDescription = descriptions.getOrNull(i)
++                styleIcon(view, themeIconColor)
++                chip.addView(view)
++            }
++            if (!text.isNullOrEmpty()) {
++                val label = TextView(context)
++                label.text = text
++                label.setTextColor(themeIconColor)
++                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (kitKat) 16f else 12f)
++                label.setPadding(0, 0, dp(4f), 0)
++                chip.addView(label)
++            }
++            val click = clicks.getOrNull(i)
++            if (click != null) {
++                chip.isClickable = true
++                chip.setOnClickListener {
++                    try {
++                        click.send()
++                    } catch (e: PendingIntent.CanceledException) {
++                        Log.w(TAG, "TrayChip click canceled", e)
++                    }
++                }
++            }
++            trayChipIcons.addView(chip)
++        }
++        trayChipsGroup.visibility = if (trayChipIcons.childCount > 0) VISIBLE else GONE
++    }
++
+     private fun showNetwork(caps: NetworkCapabilities) {
+         when {
+             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> {
+@@ -350,6 +411,7 @@ class TaskbarSystemTrayView(
+             .toInt()
+ 
+     companion object {
++        private const val TAG = "TaskbarSystemTray"
+         private const val MAX_NOTIFICATION_ICONS = 4
+         private const val WIFI_LEVELS = 5
+         private const val HOLO_BLUE = 0xFF33B5E5.toInt()
+@@ -368,6 +430,7 @@ class TaskbarSystemTrayView(
+         // Main thread only.
+         private val trays = mutableSetOf<TaskbarSystemTrayView>()
+         private var lastStatusBarIcons: Bundle? = null
++        private var lastTrayChips: Bundle? = null
+ 
+         /** Shows SystemUI's status bar icons (from ILauncherProxy) in every tray. Main thread. */
+         @JvmStatic
+@@ -375,5 +438,12 @@ class TaskbarSystemTrayView(
+             lastStatusBarIcons = icons
+             trays.forEach { it.showStatusBarIcons(icons) }
+         }
++
++        /** Shows Bass TrayChips (from ILauncherProxy) in every tray. Main thread. */
++        @JvmStatic
++        fun dispatchTrayChips(chips: Bundle) {
++            lastTrayChips = chips
++            trays.forEach { it.showTrayChips(chips) }
++        }
+     }
+ }
+diff --git a/quickstep/src/com/android/quickstep/sysuiconnection/TISBinder.kt b/quickstep/src/com/android/quickstep/sysuiconnection/TISBinder.kt
+index 14f5fba041..3dd71af3d2 100644
+--- a/quickstep/src/com/android/quickstep/sysuiconnection/TISBinder.kt
++++ b/quickstep/src/com/android/quickstep/sysuiconnection/TISBinder.kt
+@@ -104,6 +104,11 @@ internal constructor(
+         MAIN_EXECUTOR.execute { TaskbarSystemTrayView.dispatchStatusBarIcons(icons) }
+     }
+ 
++    @BinderThread
++    override fun onTrayChipsChanged(chips: Bundle) {
++        MAIN_EXECUTOR.execute { TaskbarSystemTrayView.dispatchTrayChips(chips) }
++    }
++
+     @BinderThread
+     override fun onOverviewToggle() = withState {
+         TestLogging.recordEvent(TestProtocol.SEQUENCE_MAIN, "onOverviewToggle")
+-- 
+2.53.0
+
