@@ -1,0 +1,73 @@
+From 39c4fa1bc74536869bbe556658bb3e6346d01f60 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Tue, 8 Dec 2026 19:31:32 +0100
+Subject: [PATCH] SystemUI: Keep TrayChip VALUE text on the launcher
+ system-tray path.
+
+Nullable CharSequence arrays were dropping KEY_TEXTS over binder while
+icons still arrived; also re-check bar_tray on each send.
+---
+ .../traychips/LauncherTrayChipsForwarder.kt   | 22 +++++++++----------
+ 1 file changed, 10 insertions(+), 12 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/LauncherTrayChipsForwarder.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/LauncherTrayChipsForwarder.kt
+index df6968f81b3b..7e789e616404 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/LauncherTrayChipsForwarder.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/LauncherTrayChipsForwarder.kt
+@@ -44,11 +44,10 @@ constructor(
+ 
+     private val send = Runnable { sendChips(lastChips) }
+     private var lastChips: List<PublishedTrayChip> = emptyList()
+-    private var active = false
+ 
+     override fun start() {
+-        if (!isTrayChipHostEnabled()) return
+-        active = true
++        // Always collect; host enable is re-checked on each send so late retro_ui_applied
++        // (or bar_tray toggles) still deliver VALUE text to TaskbarSystemTrayView.
+         launcherProxyService.addCallback(
+             object : LauncherProxyService.LauncherProxyListener {
+                 override fun onConnectionChanged(isConnected: Boolean) {
+@@ -62,16 +61,21 @@ constructor(
+                 mainHandler.post { schedule() }
+             }
+         }
++        Log.i(TAG, "started (trayHost=${isTrayChipHostEnabled()})")
+     }
+ 
+     private fun schedule() {
+-        if (!active) return
+         mainHandler.removeCallbacks(send)
+         mainHandler.postDelayed(send, SEND_DELAY_MS)
+     }
+ 
+     private fun sendChips(chips: List<PublishedTrayChip>) {
++        if (!isTrayChipHostEnabled()) return
+         val proxy = launcherProxyService.proxy ?: return
++        // Non-null CharSequence[] — nullable typed arrays drop KEY_TEXTS on the binder path.
++        val texts = Array<CharSequence>(chips.size) { i -> chips[i].text ?: "" }
++        val descriptions =
++            Array<CharSequence>(chips.size) { i -> chips[i].contentDescription ?: "" }
+         val bundle =
+             Bundle().apply {
+                 putStringArray(TrayChipsBundle.KEY_IDS, chips.map { it.stableId }.toTypedArray())
+@@ -79,14 +83,8 @@ constructor(
+                     TrayChipsBundle.KEY_ICONS,
+                     chips.map { it.icon }.toTypedArray(),
+                 )
+-                putCharSequenceArray(
+-                    TrayChipsBundle.KEY_TEXTS,
+-                    chips.map { it.text }.toTypedArray(),
+-                )
+-                putCharSequenceArray(
+-                    TrayChipsBundle.KEY_DESCRIPTIONS,
+-                    chips.map { it.contentDescription }.toTypedArray(),
+-                )
++                putCharSequenceArray(TrayChipsBundle.KEY_TEXTS, texts)
++                putCharSequenceArray(TrayChipsBundle.KEY_DESCRIPTIONS, descriptions)
+                 putParcelableArray(
+                     TrayChipsBundle.KEY_CLICK_INTENTS,
+                     chips.map { it.clickIntent }.toTypedArray(),
+-- 
+2.53.0
+
