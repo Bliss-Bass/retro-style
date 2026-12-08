@@ -1,0 +1,29 @@
+From 9cb1a39903d3961de00dd92ab2769e26d00ac1cb Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Tue, 8 Dec 2026 18:22:41 +0100
+Subject: [PATCH] SystemUI: Allow Mic/Camera/Location QS tiles on the tray pin
+ allowlist.
+
+Pin already wrote these specs to tray_pinned_qs_tiles, but the default
+allowlist dropped them so the bridge never published chips.
+---
+ .../android/systemui/statusbar/traychips/QsTrayChipSpecs.kt    | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipSpecs.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipSpecs.kt
+index ed38aa15eeaa..58b44c6e2870 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipSpecs.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipSpecs.kt
+@@ -24,6 +24,9 @@ object QsTrayChipSpecs {
+             "dark",
+             "rotation",
+             "caffeine",
++            "mictoggle",
++            "cameratoggle",
++            "location",
+         )
+ 
+     private val ALIASES =
+-- 
+2.53.0
+
