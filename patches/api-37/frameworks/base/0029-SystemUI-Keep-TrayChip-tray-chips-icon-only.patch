@@ -1,0 +1,77 @@
+From 46d3aae341eee2e56529af08b4b7761608466333 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Tue, 8 Dec 2026 18:44:05 +0100
+Subject: [PATCH] SystemUI: Keep TrayChip tray chips icon-only with live QS
+ state icons.
+
+Drop published labels from the QS bridge and DesktopStatusBar row; a11y
+stays on contentDescription while the QS drawable encodes on/off.
+---
+ .../systemui/statusbar/traychips/QsTrayChipBridge.kt  | 11 ++++++-----
+ .../systemui/statusbar/traychips/TrayChipRow.kt       |  7 +------
+ 2 files changed, 7 insertions(+), 11 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
+index 5ffee6e5e2c7..b45626b9cc24 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
+@@ -218,9 +218,11 @@ constructor(
+             return TrayChip.Builder(spec).setVisible(false).build()
+         }
+         val icon = qsIconToIcon(state) ?: Icon.createWithResource(context, android.R.drawable.ic_menu_manage)
+-        val text =
+-            state.secondaryLabel?.takeIf { it.isNotBlank() }
+-                ?: state.label
++        // Tray is icon-only; a11y/tooltip use contentDescription. QS icon already encodes on/off.
++        val description =
++            listOfNotNull(state.label, state.secondaryLabel?.takeIf { it.isNotBlank() })
++                .joinToString(" — ")
++                .ifBlank { state.contentDescription }
+         val click =
+             PendingIntent.getBroadcast(
+                 context,
+@@ -232,8 +234,7 @@ constructor(
+             )
+         return TrayChip.Builder(spec)
+             .setIcon(icon)
+-            .setText(text)
+-            .setContentDescription(state.contentDescription ?: state.label)
++            .setContentDescription(description)
+             .setClickIntent(click)
+             .setVisible(true)
+             .build()
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRow.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRow.kt
+index 7f940b74b3f3..5a7073ce08d8 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRow.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRow.kt
+@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.height
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.layout.size
+ import androidx.compose.foundation.layout.widthIn
+-import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.collectAsState
+ import androidx.compose.runtime.getValue
+@@ -28,7 +27,6 @@ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.unit.dp
+-import androidx.compose.ui.unit.sp
+ import com.android.systemui.common.shared.model.ContentDescription
+ import com.android.systemui.common.shared.model.Icon as IconModel
+ import com.android.systemui.common.ui.compose.Icon
+@@ -81,10 +79,7 @@ fun TrayChipRow(
+                         )
+                     }
+                 }
+-                val text = chip.text
+-                if (!text.isNullOrEmpty()) {
+-                    Text(text = text.toString(), color = tint, fontSize = 12.sp, maxLines = 1)
+-                }
++                // Tray chips are icon-only; labels stay in contentDescription for a11y.
+             }
+         }
+     }
+-- 
+2.53.0
+

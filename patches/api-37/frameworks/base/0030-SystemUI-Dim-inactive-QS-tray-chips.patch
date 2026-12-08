@@ -1,0 +1,207 @@
+From 2889f0ee49269764c6b7c97f3ad9c76443444be4 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Tue, 8 Dec 2026 18:46:30 +0100
+Subject: [PATCH] SystemUI: Dim inactive QS tray chips when the glyph stays the
+ same.
+
+Mic/camera use animated on/off vectors that bake identically under tray
+tint; publish Tile.STATE_ACTIVE and let hosts drop opacity instead.
+---
+ .../shared/recents/TrayChipsBundle.java       |  4 +++
+ .../traychips/LauncherTrayChipsForwarder.kt   |  4 +++
+ .../statusbar/traychips/QsTrayChipBridge.kt   | 23 ++++++++++-----
+ .../statusbar/traychips/TrayChipRegistry.kt   | 29 ++++++++++++++-----
+ .../statusbar/traychips/TrayChipRow.kt        |  5 ++++
+ 5 files changed, 51 insertions(+), 14 deletions(-)
+
+diff --git a/packages/SystemUI/shared/src/com/android/systemui/shared/recents/TrayChipsBundle.java b/packages/SystemUI/shared/src/com/android/systemui/shared/recents/TrayChipsBundle.java
+index 4c0c43bd6f20..d76231c23246 100644
+--- a/packages/SystemUI/shared/src/com/android/systemui/shared/recents/TrayChipsBundle.java
++++ b/packages/SystemUI/shared/src/com/android/systemui/shared/recents/TrayChipsBundle.java
+@@ -24,6 +24,10 @@ public final class TrayChipsBundle {
+     public static final String KEY_DESCRIPTIONS = "descriptions";
+     /** {@code Parcelable[]} of {@link android.app.PendingIntent} (nullable entries). */
+     public static final String KEY_CLICK_INTENTS = "click_intents";
++    /**
++     * {@code boolean[]}: when false, hosts dim the chip (QS inactive). Missing key → all active.
++     */
++    public static final String KEY_ACTIVES = "actives";
+ 
+     private TrayChipsBundle() {}
+ }
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/LauncherTrayChipsForwarder.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/LauncherTrayChipsForwarder.kt
+index eb401315db22..0a68c4309196 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/LauncherTrayChipsForwarder.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/LauncherTrayChipsForwarder.kt
+@@ -88,6 +88,10 @@ constructor(
+                     TrayChipsBundle.KEY_CLICK_INTENTS,
+                     chips.map { it.clickIntent }.toTypedArray(),
+                 )
++                putBooleanArray(
++                    TrayChipsBundle.KEY_ACTIVES,
++                    chips.map { it.active }.toBooleanArray(),
++                )
+             }
+         try {
+             proxy.onTrayChipsChanged(bundle)
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
+index b45626b9cc24..d5ab76c75e4c 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
+@@ -20,6 +20,7 @@ import android.graphics.drawable.Icon
+ import android.net.Uri
+ import android.os.Handler
+ import android.provider.Settings
++import android.service.quicksettings.Tile
+ import android.util.Log
+ import com.android.systemui.CoreStartable
+ import com.android.systemui.dagger.SysUISingleton
+@@ -102,13 +103,14 @@ constructor(
+         for (spec in toDrop) {
+             unwatch(spec)
+         }
+-        val chips = ArrayList<TrayChip>()
++        val chips = ArrayList<Pair<TrayChip, Boolean>>()
+         for (spec in active) {
+             val cleaned = QsTrayChipSpecs.clean(spec)
+             val watch = tileCallbacks[cleaned] ?: watch(cleaned) ?: continue
+-            watch.lastChip?.let { chips.add(it) }
++            val chip = watch.lastChip ?: continue
++            chips.add(chip to watch.lastActive)
+         }
+-        registry.setProviderChips(providerCn, chips)
++        registry.setProviderChipsWithActive(providerCn, chips)
+         Log.i(TAG, "publish active=$active chips=${chips.size}")
+     }
+ 
+@@ -190,7 +192,7 @@ constructor(
+         pw.println("  watching=${tileCallbacks.keys}")
+         for ((spec, watch) in tileCallbacks) {
+             pw.println(
+-                "  tile[$spec] label=${watch.lastLabel} text=${watch.lastChip?.text} visible=${watch.lastChip?.isVisible}"
++                "  tile[$spec] label=${watch.lastLabel} qsActive=${watch.lastActive} visible=${watch.lastChip?.isVisible}"
+             )
+         }
+     }
+@@ -198,9 +200,13 @@ constructor(
+     private inner class TileWatch(val spec: String, val tile: QSTile) : QSTile.Callback {
+         @Volatile var lastChip: TrayChip? = null
+         @Volatile var lastLabel: CharSequence? = null
++        @Volatile var lastActive: Boolean = true
+ 
+         override fun onStateChanged(state: QSTile.State) {
+             lastLabel = state.label
++            // Mic/camera keep the same glyph (animated slash often bakes identically); hosts dim
++            // inactive chips from this flag.
++            lastActive = state.state == Tile.STATE_ACTIVE
+             val chip = stateToChip(spec, state) ?: return
+             lastChip = chip
+             // Callbacks can arrive off-main; publish back on main with the rest of tile ops.
+@@ -209,8 +215,11 @@ constructor(
+     }
+ 
+     private fun reconcilePublishFromWatches() {
+-        val chips = tileCallbacks.values.mapNotNull { it.lastChip }
+-        registry.setProviderChips(providerCn, chips)
++        val chips =
++            tileCallbacks.values.mapNotNull { watch ->
++                watch.lastChip?.let { it to watch.lastActive }
++            }
++        registry.setProviderChipsWithActive(providerCn, chips)
+     }
+ 
+     private fun stateToChip(spec: String, state: QSTile.State): TrayChip? {
+@@ -218,7 +227,7 @@ constructor(
+             return TrayChip.Builder(spec).setVisible(false).build()
+         }
+         val icon = qsIconToIcon(state) ?: Icon.createWithResource(context, android.R.drawable.ic_menu_manage)
+-        // Tray is icon-only; a11y/tooltip use contentDescription. QS icon already encodes on/off.
++        // Tray is icon-only; a11y/tooltip use contentDescription. On/off is chip chrome (active).
+         val description =
+             listOfNotNull(state.label, state.secondaryLabel?.takeIf { it.isNotBlank() })
+                 .joinToString(" — ")
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRegistry.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRegistry.kt
+index 8640ed36ce96..263b0dd7bdfd 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRegistry.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRegistry.kt
+@@ -28,6 +28,8 @@ data class PublishedTrayChip(
+     val text: CharSequence?,
+     val contentDescription: CharSequence?,
+     val clickIntent: PendingIntent?,
++    /** When false, hosts dim the chip (QS inactive / blocked). Glyph may be identical. */
++    val active: Boolean = true,
+ ) {
+     val stableId: String
+         get() = provider.flattenToString() + "#" + chipId
+@@ -45,18 +47,31 @@ class TrayChipRegistry @Inject constructor() {
+ 
+     @Synchronized
+     fun setProviderChips(provider: ComponentName, chips: List<TrayChip>) {
++        setProviderChipsWithActive(provider, chips.map { it to true })
++    }
++
++    /**
++     * Publish chips with per-chip active flags (QS on/off). Inactive chips stay visible but hosts
++     * render them dimmed — privacy tiles often keep the same glyph under tray tint.
++     */
++    @Synchronized
++    fun setProviderChipsWithActive(
++        provider: ComponentName,
++        chips: List<Pair<TrayChip, Boolean>>,
++    ) {
+         val published =
+             chips
+-                .filter { it.isVisible }
++                .filter { it.first.isVisible }
+                 .take(TrayChipManager.getMaxChipsPerProvider())
+-                .map {
++                .map { (chip, active) ->
+                     PublishedTrayChip(
+                         provider = provider,
+-                        chipId = it.id,
+-                        icon = it.icon,
+-                        text = it.text,
+-                        contentDescription = it.contentDescription,
+-                        clickIntent = it.clickIntent,
++                        chipId = chip.id,
++                        icon = chip.icon,
++                        text = chip.text,
++                        contentDescription = chip.contentDescription,
++                        clickIntent = chip.clickIntent,
++                        active = active,
+                     )
+                 }
+         if (published.isEmpty()) {
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRow.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRow.kt
+index 5a7073ce08d8..767bfc148110 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRow.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRow.kt
+@@ -24,6 +24,7 @@ import androidx.compose.runtime.collectAsState
+ import androidx.compose.runtime.getValue
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.alpha
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.unit.dp
+@@ -32,6 +33,9 @@ import com.android.systemui.common.shared.model.Icon as IconModel
+ import com.android.systemui.common.ui.compose.Icon
+ import com.android.systemui.statusbar.pipeline.shared.ui.composable.DesktopStatusBar
+ 
++/** Inactive QS chips keep the glyph; dim them so on/off reads from chrome. */
++private const val INACTIVE_CHIP_ALPHA = 0.38f
++
+ /** Renders granted TrayChips in the desktop status bar (separate from QuickActionChip). */
+ @Composable
+ fun TrayChipRow(
+@@ -54,6 +58,7 @@ fun TrayChipRow(
+                     Modifier
+                         .height(DesktopStatusBar.Dimensions.ChipHeight)
+                         .widthIn(min = DesktopStatusBar.Dimensions.ChipHeight)
++                        .alpha(if (chip.active) 1f else INACTIVE_CHIP_ALPHA)
+                         .clickable(enabled = chip.clickIntent != null) {
+                             fireClick(chip.clickIntent)
+                         }
+-- 
+2.53.0
+

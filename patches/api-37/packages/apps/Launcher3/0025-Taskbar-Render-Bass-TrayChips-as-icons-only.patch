@@ -1,0 +1,35 @@
+From f407138e745d36480008547997cc1f8308f7021b Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Tue, 8 Dec 2026 18:44:12 +0100
+Subject: [PATCH] Taskbar: Render Bass TrayChips as icons only.
+
+Labels clutter the system tray; contentDescription still carries a11y text.
+
+Change-Id: I4a3337ece17a5500cea978da48b30bd356b58c6c
+---
+ .../android/launcher3/taskbar/TaskbarSystemTrayView.kt   | 9 +--------
+ 1 file changed, 1 insertion(+), 8 deletions(-)
+
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt b/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt
+index f1e6827e7e..57c9b8bb7d 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt
+@@ -328,14 +328,7 @@ class TaskbarSystemTrayView(
+                 styleIcon(view, themeIconColor)
+                 chip.addView(view)
+             }
+-            if (!text.isNullOrEmpty()) {
+-                val label = TextView(context)
+-                label.text = text
+-                label.setTextColor(themeIconColor)
+-                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (kitKat) 16f else 12f)
+-                label.setPadding(0, 0, dp(4f), 0)
+-                chip.addView(label)
+-            }
++            // Tray chips are icon-only; labels stay in contentDescription for a11y.
+             val click = clicks.getOrNull(i)
+             if (click != null) {
+                 chip.isClickable = true
+-- 
+2.53.0
+

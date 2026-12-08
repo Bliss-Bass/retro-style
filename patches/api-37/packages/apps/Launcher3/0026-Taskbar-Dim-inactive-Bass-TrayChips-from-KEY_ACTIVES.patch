@@ -1,0 +1,47 @@
+From 76630e43216fca21d304037b97e3f2e716718232 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Tue, 8 Dec 2026 18:46:30 +0100
+Subject: [PATCH] Taskbar: Dim inactive Bass TrayChips from KEY_ACTIVES.
+
+Privacy QS tiles keep one glyph; alpha carries on/off in the tray.
+
+Change-Id: I543114514ffaeaad1eb5ac33e0632dfb347b2e25
+---
+ .../com/android/launcher3/taskbar/TaskbarSystemTrayView.kt | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt b/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt
+index 57c9b8bb7d..d7b7c8d3e7 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt
+@@ -312,6 +312,7 @@ class TaskbarSystemTrayView(
+         val clicks =
+             bundle.getParcelableArray(TrayChipsBundle.KEY_CLICK_INTENTS, PendingIntent::class.java)
+                 ?: emptyArray()
++        val actives = bundle.getBooleanArray(TrayChipsBundle.KEY_ACTIVES)
+         trayChipIcons.removeAllViews()
+         val count = maxOf(icons.size, texts.size)
+         for (i in 0 until count) {
+@@ -321,6 +322,10 @@ class TaskbarSystemTrayView(
+             val chip = LinearLayout(context)
+             chip.orientation = HORIZONTAL
+             chip.gravity = Gravity.CENTER_VERTICAL
++            // Privacy QS tiles keep the same glyph; dim inactive instead of swapping icons.
++            // Missing KEY_ACTIVES → treat as active (older SystemUI).
++            val isActive = actives == null || (i < actives.size && actives[i])
++            chip.alpha = if (isActive) 1f else INACTIVE_TRAY_CHIP_ALPHA
+             if (drawable != null) {
+                 val view = ImageView(context)
+                 view.setImageDrawable(drawable)
+@@ -417,6 +422,8 @@ class TaskbarSystemTrayView(
+         private const val MAX_NOTIFICATION_ICONS = 4
+         private const val WIFI_LEVELS = 5
+         private const val HOLO_BLUE = 0xFF33B5E5.toInt()
++        /** Matches SystemUI TrayChipRow: inactive QS chips stay visible but dimmed. */
++        private const val INACTIVE_TRAY_CHIP_ALPHA = 0.38f
+         private val TRAY_DRAWN_SLOTS = setOf("wifi", "mobile", "ethernet", "battery")
+ 
+         /** Pack `accent` from `retro_ui_applied`, or null when missing/invalid. */
+-- 
+2.53.0
+
