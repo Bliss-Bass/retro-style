@@ -98,6 +98,7 @@ object StyleApplier {
                 "layout" to layout,
                 "anchor" to StyleSettings.anchor(cr),
                 "bar_apps" to if (StyleSettings.barApps(cr)) "1" else "0",
+                "bar_tray" to if (StyleSettings.barTray(cr)) "1" else "0",
                 "bar_apps_gravity" to StyleSettings.appsGravity(cr),
                 "bar_nav_gravity" to StyleSettings.navGravity(cr),
                 "bar_apps_justify" to StyleSettings.appsJustify(cr),
@@ -372,11 +373,14 @@ object StyleApplier {
                 applied["panel_blur_radius"].orEmpty(),
                 applied["panel_color"].orEmpty(),
             )
-        if (!systemBar) return listOf(false, kitKat) + blurKeys
+        // bar_tray can force the tray onto stock taskbar or off system_bar.
+        val barTray = applied["bar_tray"] ?: if (systemBar) "1" else "0"
+        if (!systemBar) return listOf(false, kitKat, barTray) + blurKeys
         return listOf(
             true,
             kitKat,
             applied["bar_apps"] ?: if (kitKat) "0" else "1",
+            barTray,
             applied["bar_apps_gravity"] ?: StyleSettings.GRAVITY_CENTER,
             applied["bar_nav_gravity"] ?: StyleSettings.GRAVITY_START,
             applied["bar_apps_justify"] ?: StyleSettings.GRAVITY_CENTER,

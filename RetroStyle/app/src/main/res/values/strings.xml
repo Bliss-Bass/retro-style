@@ -34,6 +34,7 @@
     <string name="layout_stock_kitkat_disabled">Taskbar (not used with KitKat — use the tablet system bar)</string>
     <string name="layout_system_bar">Tablet system bar (pinned bottom bar with nav, apps, and tray)</string>
     <string name="bar_apps">Show apps and running tasks on the tablet system bar</string>
+    <string name="bar_tray">Show system tray (status icons and TrayChips) on the taskbar</string>
 
     <string name="section_bar_background">Tablet system bar background on home and desktop</string>
     <string name="bar_background_stock">Stock (as the launcher draws it)</string>

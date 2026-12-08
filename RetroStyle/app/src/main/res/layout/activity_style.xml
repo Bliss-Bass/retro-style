@@ -67,6 +67,12 @@
                         style="@style/RetroStyle.Switch"
                         android:layout_marginTop="8dp"
                         android:text="@string/bar_apps" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/bar_tray"
+                        style="@style/RetroStyle.Switch"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/bar_tray" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 

@@ -23,6 +23,11 @@ object StyleSettings {
     const val KEY_ANCHOR = "retro_panel_anchor"
     const val KEY_HIDE_STATUS_BAR = "retro_ui_hide_status_bar"
     const val KEY_BAR_APPS = "retro_ui_bar_apps"
+    /**
+     * Show the taskbar system-tray area (status icons + Bass TrayChips). `1`/`0`; unset follows
+     * layout (`system_bar` → on, stock → off) so stock taskbar stays clean unless forced.
+     */
+    const val KEY_BAR_TRAY = "retro_ui_bar_tray"
     const val KEY_BAR_APPS_GRAVITY = "retro_ui_bar_apps_gravity"
     const val KEY_BAR_NAV_GRAVITY = "retro_ui_bar_nav_gravity"
     /** Content alignment inside the Apps / Nav zone (independent of which zone they occupy). */
@@ -155,6 +160,17 @@ object StyleSettings {
             "1" -> true
             "0" -> false
             else -> pack(cr).barApps
+        }
+
+    /**
+     * Taskbar system-tray strip (clock/status/TrayChips). Explicit `1`/`0` force on/off even on
+     * stock taskbar; unset defaults to on only for [LAYOUT_SYSTEM_BAR].
+     */
+    fun barTray(cr: ContentResolver): Boolean =
+        when (get(cr, KEY_BAR_TRAY)) {
+            "1" -> true
+            "0" -> false
+            else -> layout(cr) == LAYOUT_SYSTEM_BAR
         }
 
     fun appsGravity(cr: ContentResolver): String =

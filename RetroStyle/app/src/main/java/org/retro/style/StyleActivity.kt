@@ -84,6 +84,11 @@ class StyleActivity : AppCompatActivity() {
             if (!checked) draft.zones.disableApps()
             refreshPreviewAndDirty()
         }
+        findViewById<MaterialSwitch>(R.id.bar_tray).setOnCheckedChangeListener { _, checked ->
+            if (syncingUi) return@setOnCheckedChangeListener
+            draft.barTray = checked
+            refreshPreviewAndDirty()
+        }
 
         wireAdvancedControls()
         buildStyleList()
@@ -129,6 +134,8 @@ class StyleActivity : AppCompatActivity() {
         preview.visibility = if (draft.isSystemBar()) View.VISIBLE else View.GONE
         findViewById<View>(R.id.bar_apps).visibility =
             if (draft.isSystemBar()) View.VISIBLE else View.GONE
+        // Tray can be forced on stock taskbar or off system_bar — always offer the switch.
+        findViewById<View>(R.id.bar_tray).visibility = View.VISIBLE
         updateDirtyState()
     }
 
@@ -173,6 +180,7 @@ class StyleActivity : AppCompatActivity() {
         bindStyleGroup()
         bindLayout()
         findViewById<MaterialSwitch>(R.id.bar_apps).isChecked = draft.barApps
+        findViewById<MaterialSwitch>(R.id.bar_tray).isChecked = draft.barTray
         bindAdvanced()
         refreshPreviewAndDirty()
         syncingUi = false

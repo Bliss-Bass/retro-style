@@ -14,6 +14,8 @@ data class StyleDraft(
     var variant: String,
     var layout: String,
     var barApps: Boolean,
+    /** System tray area on the taskbar (status + TrayChips); forceable from UI Style. */
+    var barTray: Boolean,
     var zones: BarZones,
     var barBackground: String,
     var barButtons: List<String>,
@@ -56,6 +58,7 @@ data class StyleDraft(
             variant == other.variant &&
             effectiveLayout() == other.effectiveLayout() &&
             barApps == other.barApps &&
+            barTray == other.barTray &&
             zones.nav == other.zones.nav &&
             zones.apps == other.zones.apps &&
             zones.appsLast == other.zones.appsLast &&
@@ -87,6 +90,7 @@ data class StyleDraft(
             if (pack.isKitKatSkin) StyleSettings.LAYOUT_SYSTEM_BAR else layout,
         )
         StyleSettings.put(cr, StyleSettings.KEY_BAR_APPS, if (barApps) "1" else "0")
+        StyleSettings.put(cr, StyleSettings.KEY_BAR_TRAY, if (barTray) "1" else "0")
         StyleSettings.put(cr, StyleSettings.KEY_BAR_NAV_GRAVITY, zones.nav.gravity)
         StyleSettings.put(cr, StyleSettings.KEY_BAR_NAV_JUSTIFY, zones.navJustify.value)
         // Always persist the apps zone (including when disabled) so the stub / next enable
@@ -157,6 +161,7 @@ data class StyleDraft(
                 variant = StyleSettings.variant(cr),
                 layout = StyleSettings.getLayoutChoice(cr),
                 barApps = apps,
+                barTray = StyleSettings.barTray(cr),
                 zones =
                     BarZones.fromSettings(
                         StyleSettings.navGravity(cr),
