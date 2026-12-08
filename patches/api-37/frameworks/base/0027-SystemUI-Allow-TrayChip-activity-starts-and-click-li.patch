@@ -1,0 +1,135 @@
+From 5c5c5981c3fab65b205dc0c144a5d35a02115b5b Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Tue, 8 Dec 2026 18:10:36 +0100
+Subject: [PATCH] SystemUI: Allow TrayChip activity starts and click live QS
+ tiles.
+
+BAL options on chip PendingIntent send, and route QS chip taps to the pinned live tile instead of a fresh createTile orphan.
+---
+ .../statusbar/traychips/QsTrayChipBridge.kt   | 29 +++++++++++++++++++
+ .../traychips/QsTrayChipClickReceiver.kt      | 24 +++++++--------
+ .../statusbar/traychips/TrayChipRow.kt        | 10 ++++++-
+ 3 files changed, 49 insertions(+), 14 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
+index 89bac16c4ea1..5ffee6e5e2c7 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
+@@ -153,6 +153,35 @@ constructor(
+         }
+     }
+ 
++    /**
++     * Invoke click on the live pinned tile (not a fresh [QSHost.createTile] orphan). Must be
++     * safe to call from a BroadcastReceiver on the main thread.
++     */
++    fun clickPinned(spec: String) {
++        fun run() {
++            val cleaned = QsTrayChipSpecs.clean(spec)
++            val watch =
++                tileCallbacks[cleaned]
++                    ?: tileCallbacks.entries
++                        .firstOrNull { QsTrayChipSpecs.matches(it.key, cleaned) }
++                        ?.value
++            if (watch == null) {
++                QsTrayChipClickReceiver.logClickMiss(cleaned)
++                return
++            }
++            try {
++                watch.tile.click(/* expandable= */ null)
++            } catch (t: Throwable) {
++                QsTrayChipClickReceiver.logClickFail(cleaned, t)
++            }
++        }
++        if (mainHandler.looper.isCurrentThread) {
++            run()
++        } else {
++            mainHandler.post { run() }
++        }
++    }
++
+     override fun dump(pw: PrintWriter, args: Array<out String>) {
+         pw.println("QsTrayChipBridge:")
+         pw.println("  pinned=$lastPinned")
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipClickReceiver.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipClickReceiver.kt
+index 255c7a58da78..1f8088d7a3d7 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipClickReceiver.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipClickReceiver.kt
+@@ -11,35 +11,33 @@ import android.content.Context
+ import android.content.Intent
+ import android.util.Log
+ import com.android.systemui.dagger.SysUISingleton
+-import com.android.systemui.qs.QSHost
+ import dagger.Lazy
+ import javax.inject.Inject
+ 
+-/** Dispatches tray-chip clicks to the live QS tile. */
++/** Dispatches tray-chip clicks to the live pinned QS tile held by [QsTrayChipBridge]. */
+ @SysUISingleton
+ class QsTrayChipClickReceiver
+ @Inject
+ constructor(
+-    private val qsHost: Lazy<QSHost>,
++    private val bridge: Lazy<QsTrayChipBridge>,
+ ) : BroadcastReceiver() {
+     override fun onReceive(context: Context, intent: Intent) {
+         if (intent.action != ACTION) return
+         val spec = intent.getStringExtra(EXTRA_SPEC) ?: return
+-        val tile = qsHost.get().createTile(spec)
+-        if (tile == null) {
+-            Log.w(TAG, "No QS tile for click: $spec")
+-            return
+-        }
+-        try {
+-            tile.click(/* expandable= */ null)
+-        } catch (t: Throwable) {
+-            Log.w(TAG, "QS tile click failed for $spec", t)
+-        }
++        bridge.get().clickPinned(spec)
+     }
+ 
+     companion object {
+         private const val TAG = "QsTrayChipClick"
+         const val ACTION = "com.android.systemui.action.TRAY_QS_CHIP_CLICK"
+         const val EXTRA_SPEC = "spec"
++
++        fun logClickMiss(spec: String) {
++            Log.w(TAG, "No live QS tile for click: $spec")
++        }
++
++        fun logClickFail(spec: String, t: Throwable) {
++            Log.w(TAG, "QS tile click failed for $spec", t)
++        }
+     }
+ }
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRow.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRow.kt
+index 314956b19cb0..7f940b74b3f3 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRow.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRow.kt
+@@ -9,6 +9,7 @@
+ 
+ package com.android.systemui.statusbar.traychips
+ 
++import android.app.ActivityOptions
+ import android.app.PendingIntent
+ import android.util.Log
+ import androidx.compose.foundation.clickable
+@@ -92,7 +93,14 @@ fun TrayChipRow(
+ private fun fireClick(intent: PendingIntent?) {
+     if (intent == null) return
+     try {
+-        intent.send()
++        val opts =
++            ActivityOptions.makeBasic()
++                .setPendingIntentBackgroundActivityStartMode(
++                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
++                )
++                .toBundle()
++        intent.send(/* context= */ null, /* code= */ 0, /* intent= */ null,
++            /* onFinished= */ null, /* handler= */ null, /* requiredPermission= */ null, opts)
+     } catch (e: PendingIntent.CanceledException) {
+         Log.w("TrayChipRow", "click PendingIntent canceled", e)
+     }
+-- 
+2.53.0
+

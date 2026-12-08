@@ -1,0 +1,45 @@
+From 4adebc03dde1c3a63aed48049eb9f3c627d8dd72 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Tue, 8 Dec 2026 18:10:36 +0100
+Subject: [PATCH] Taskbar: Allow background activity starts for TrayChip
+ clicks.
+
+Without BAL allow, Class B chip PendingIntents only show the BAL blocked toast.
+
+Change-Id: Ic46c220a81a257df0c4e9bc2ababe00a060d1926
+---
+ .../launcher3/taskbar/TaskbarSystemTrayView.kt        | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt b/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt
+index 6cd972cea5..f1e6827e7e 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt
+@@ -9,6 +9,7 @@
+ 
+ package com.android.launcher3.taskbar
+ 
++import android.app.ActivityOptions
+ import android.app.Notification
+ import android.app.PendingIntent
+ import android.content.BroadcastReceiver
+@@ -340,7 +341,15 @@ class TaskbarSystemTrayView(
+                 chip.isClickable = true
+                 chip.setOnClickListener {
+                     try {
+-                        click.send()
++                        // Class B TrayChip providers create activity PIs from a background UID;
++                        // without BAL allow the system only shows "BAL blocked" toast.
++                        val opts =
++                            ActivityOptions.makeBasic()
++                                .setPendingIntentBackgroundActivityStartMode(
++                                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
++                                )
++                                .toBundle()
++                        click.send(context, 0, null, null, null, null, opts)
+                     } catch (e: PendingIntent.CanceledException) {
+                         Log.w(TAG, "TrayChip click canceled", e)
+                     }
+-- 
+2.53.0
+
