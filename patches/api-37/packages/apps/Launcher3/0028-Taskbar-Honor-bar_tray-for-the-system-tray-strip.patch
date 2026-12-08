@@ -1,0 +1,99 @@
+From 74129f445033ae911682d5e23e36cb7183d35981 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Tue, 8 Dec 2026 19:10:50 +0100
+Subject: [PATCH] Taskbar: Honor bar_tray for the system tray strip.
+
+UI Style can force the tray on stock taskbar or hide it on system_bar;
+TrayChips still land in TaskbarSystemTrayView when the strip is shown.
+
+Change-Id: Iad90e1d72b26aec4a97a4705e14aa501d83e5702
+---
+ .../taskbar/NavbarButtonsViewController.java  | 32 +++++++++++--------
+ .../launcher3/taskbar/RetroSystemBar.kt       | 20 ++++++++++--
+ 2 files changed, 35 insertions(+), 17 deletions(-)
+
+diff --git a/quickstep/src/com/android/launcher3/taskbar/NavbarButtonsViewController.java b/quickstep/src/com/android/launcher3/taskbar/NavbarButtonsViewController.java
+index ea91b6c057..f86de592e0 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/NavbarButtonsViewController.java
++++ b/quickstep/src/com/android/launcher3/taskbar/NavbarButtonsViewController.java
+@@ -560,22 +560,26 @@ public class NavbarButtonsViewController implements TaskbarControllers.LoggableT
+         mSpace.setOnLongClickListener(view ->
+                 navButtonController.onButtonLongClick(BUTTON_SPACE, view));
+ 
+-        // Tablet system bar: extra buttons after the nav buttons, and the tray at the end.
+-        if (RetroSystemBar.isEnabled() && !mContext.isPhoneMode()) {
+-            for (RetroSystemBar.ExtraButton extra : RetroSystemBar.getExtraButtons()) {
+-                ImageView button = addButton(extra.getDrawable(), extra.getType(), navContainer,
+-                        navButtonController, extra.getId());
+-                mPropertyHolders.add(new StatePropertyHolder(button,
++        // Tablet system bar extras + optional tray (bar_tray can force tray on stock taskbar).
++        if (!mContext.isPhoneMode()) {
++            if (RetroSystemBar.isEnabled()) {
++                for (RetroSystemBar.ExtraButton extra : RetroSystemBar.getExtraButtons()) {
++                    ImageView button = addButton(extra.getDrawable(), extra.getType(), navContainer,
++                            navButtonController, extra.getId());
++                    mPropertyHolders.add(new StatePropertyHolder(button,
++                            flags -> (flags & FLAG_KEYGUARD_VISIBLE) == 0));
++                }
++            }
++            if (RetroSystemBar.getShowTray()) {
++                TaskbarSystemTrayView tray = new TaskbarSystemTrayView(mContext, navButtonController);
++                tray.setId(R.id.retro_system_tray);
++                mSystemTray = tray;
++                mNavButtonsView.addView(tray, new FrameLayout.LayoutParams(
++                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT,
++                        Gravity.END | Gravity.CENTER_VERTICAL));
++                mPropertyHolders.add(new StatePropertyHolder(tray,
+                         flags -> (flags & FLAG_KEYGUARD_VISIBLE) == 0));
+             }
+-            TaskbarSystemTrayView tray = new TaskbarSystemTrayView(mContext, navButtonController);
+-            tray.setId(R.id.retro_system_tray);
+-            mSystemTray = tray;
+-            mNavButtonsView.addView(tray, new FrameLayout.LayoutParams(
+-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT,
+-                    Gravity.END | Gravity.CENTER_VERTICAL));
+-            mPropertyHolders.add(new StatePropertyHolder(tray,
+-                    flags -> (flags & FLAG_KEYGUARD_VISIBLE) == 0));
+         }
+ 
+         mSettingCacheSafeCloseable = SettingsCache.INSTANCE.get(mContext)
+diff --git a/quickstep/src/com/android/launcher3/taskbar/RetroSystemBar.kt b/quickstep/src/com/android/launcher3/taskbar/RetroSystemBar.kt
+index e66de51eb5..4f483dfa3e 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/RetroSystemBar.kt
++++ b/quickstep/src/com/android/launcher3/taskbar/RetroSystemBar.kt
+@@ -24,15 +24,29 @@ import kotlin.math.max
+  * The tablet "system bar" taskbar layout: nav buttons at the start, optional extra buttons, and a
+  * tray (notifications, status, volume, clock) at the end.
+  *
+- * Driven by [RetroUiApplied]: `layout=system_bar` turns it on and `style=kitkat` switches the tray
+- * to the KitKat look and hides the app icons. Read once per process; the RetroStyle app restarts
+- * the launcher when they change.
++ * Driven by [RetroUiApplied]: `layout=system_bar` turns the tablet bar on and `style=kitkat`
++ * switches the tray to the KitKat look and hides the app icons. `bar_tray` force-shows or hides
++ * the system-tray strip (status + TrayChips) independently. Read once per process; the RetroStyle
++ * app restarts the launcher when they change.
+  */
+ object RetroSystemBar {
+     @JvmStatic val isEnabled: Boolean by lazy { RetroUiApplied["layout"] == "system_bar" }
+ 
+     @JvmStatic val isKitKat: Boolean by lazy { RetroUiApplied["style"] == "kitkat" }
+ 
++    /**
++     * Taskbar system-tray area. Explicit `bar_tray=1/0` from UI Style; otherwise on with
++     * [isEnabled] only.
++     */
++    @JvmStatic
++    val showTray: Boolean by lazy {
++        when (RetroUiApplied["bar_tray"]) {
++            "1" -> true
++            "0" -> false
++            else -> isEnabled
++        }
++    }
++
+     /** App icons between the nav buttons and the tray (off by default for KitKat). */
+     @JvmStatic
+     val showApps: Boolean by lazy { RetroUiApplied["bar_apps"]?.let { it == "1" } ?: !isKitKat }
+-- 
+2.53.0
+
