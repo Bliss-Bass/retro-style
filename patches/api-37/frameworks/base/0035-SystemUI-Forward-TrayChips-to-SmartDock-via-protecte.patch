@@ -1,0 +1,331 @@
+From 5f248d250b7ae1c74a4e4a17d7dad0bd5f0ba5c0 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Tue, 8 Dec 2026 20:29:25 +0100
+Subject: [PATCH] SystemUI: Forward TrayChips to SmartDock via protected
+ broadcast.
+
+Add a third bottom-chrome host path so dock styles receive the same
+registry snapshot as the launcher tray, mutexed against bar_tray.
+---
+ .../shared/recents/TrayChipsBundle.java       |  16 ++-
+ .../phone/dagger/StatusBarPhoneModule.kt      |   6 +
+ .../traychips/LauncherTrayChipsForwarder.kt   |  35 +----
+ .../traychips/SmartDockTrayChipsForwarder.kt  | 120 ++++++++++++++++++
+ .../traychips/TrayChipBottomChrome.kt         |  56 ++++++++
+ 5 files changed, 201 insertions(+), 32 deletions(-)
+ create mode 100644 packages/SystemUI/src/com/android/systemui/statusbar/traychips/SmartDockTrayChipsForwarder.kt
+ create mode 100644 packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipBottomChrome.kt
+
+diff --git a/packages/SystemUI/shared/src/com/android/systemui/shared/recents/TrayChipsBundle.java b/packages/SystemUI/shared/src/com/android/systemui/shared/recents/TrayChipsBundle.java
+index d76231c23246..09b0ea5fe3fc 100644
+--- a/packages/SystemUI/shared/src/com/android/systemui/shared/recents/TrayChipsBundle.java
++++ b/packages/SystemUI/shared/src/com/android/systemui/shared/recents/TrayChipsBundle.java
+@@ -10,10 +10,22 @@
+ package com.android.systemui.shared.recents;
+ 
+ /**
+- * Keys of the {@link android.os.Bundle} sent with {@link ILauncherProxy#onTrayChipsChanged}:
+- * parallel arrays for Bass TrayChip hosts in the launcher tray.
++ * Keys of the {@link android.os.Bundle} sent with {@link ILauncherProxy#onTrayChipsChanged} and the
++ * SmartDock {@link #ACTION_TRAY_CHIPS_CHANGED} broadcast: parallel arrays for Bass TrayChip hosts.
+  */
+ public final class TrayChipsBundle {
++    /**
++     * SystemUI → SmartDock: chip snapshot for the dock system-tray island. Requires
++     * {@code android.permission.STATUS_BAR} to receive. Extra {@link #EXTRA_CHIPS} holds the bundle.
++     */
++    public static final String ACTION_TRAY_CHIPS_CHANGED =
++            "com.android.systemui.action.TRAY_CHIPS_CHANGED";
++    /** SmartDock → SystemUI: request a fresh {@link #ACTION_TRAY_CHIPS_CHANGED} (late dock start). */
++    public static final String ACTION_TRAY_CHIPS_REQUEST =
++            "com.android.systemui.action.TRAY_CHIPS_REQUEST";
++    /** {@link android.os.Bundle} extra on {@link #ACTION_TRAY_CHIPS_CHANGED}. */
++    public static final String EXTRA_CHIPS = "chips";
++
+     /** {@code String[]}: stable ids ({@code component.flatten + "#" + chipId}). */
+     public static final String KEY_IDS = "ids";
+     /** {@code Parcelable[]} of {@link android.graphics.drawable.Icon}. */
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/dagger/StatusBarPhoneModule.kt b/packages/SystemUI/src/com/android/systemui/statusbar/phone/dagger/StatusBarPhoneModule.kt
+index fc0d78c9ead4..f08e1d99cd70 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/dagger/StatusBarPhoneModule.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/dagger/StatusBarPhoneModule.kt
+@@ -42,6 +42,7 @@ import com.android.systemui.statusbar.phone.CentralSurfacesCommandQueueCallbacks
+ import com.android.systemui.statusbar.phone.MultiDisplayAutoHideControllerStore
+ import com.android.systemui.statusbar.phone.ui.LauncherStatusIconsForwarder
+ import com.android.systemui.statusbar.traychips.LauncherTrayChipsForwarder
++import com.android.systemui.statusbar.traychips.SmartDockTrayChipsForwarder
+ import com.android.systemui.statusbar.traychips.QsTrayChipBridge
+ import com.android.systemui.statusbar.traychips.TrayChipCoordinator
+ import com.android.systemui.statusbar.window.StatusBarWindowControllerStore
+@@ -135,6 +136,11 @@ interface StatusBarPhoneModule {
+     @ClassKey(LauncherTrayChipsForwarder::class)
+     fun launcherTrayChipsForwarder(impl: LauncherTrayChipsForwarder): CoreStartable
+ 
++    @Binds
++    @IntoMap
++    @ClassKey(SmartDockTrayChipsForwarder::class)
++    fun smartDockTrayChipsForwarder(impl: SmartDockTrayChipsForwarder): CoreStartable
++
+     @Binds
+     @IntoMap
+     @ClassKey(QsTrayChipBridge::class)
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/LauncherTrayChipsForwarder.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/LauncherTrayChipsForwarder.kt
+index 7e789e616404..1e2e949d9b74 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/LauncherTrayChipsForwarder.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/LauncherTrayChipsForwarder.kt
+@@ -13,8 +13,6 @@ import android.content.Context
+ import android.os.Bundle
+ import android.os.Handler
+ import android.os.RemoteException
+-import android.os.SystemProperties
+-import android.provider.Settings
+ import android.util.Log
+ import com.android.systemui.CoreStartable
+ import com.android.systemui.LauncherProxyService
+@@ -61,7 +59,10 @@ constructor(
+                 mainHandler.post { schedule() }
+             }
+         }
+-        Log.i(TAG, "started (trayHost=${isTrayChipHostEnabled()})")
++        Log.i(
++            TAG,
++            "started (trayHost=${TrayChipBottomChrome.isLauncherTrayHostEnabled(context)})",
++        )
+     }
+ 
+     private fun schedule() {
+@@ -70,7 +71,7 @@ constructor(
+     }
+ 
+     private fun sendChips(chips: List<PublishedTrayChip>) {
+-        if (!isTrayChipHostEnabled()) return
++        if (!TrayChipBottomChrome.isLauncherTrayHostEnabled(context)) return
+         val proxy = launcherProxyService.proxy ?: return
+         // Non-null CharSequence[] — nullable typed arrays drop KEY_TEXTS on the binder path.
+         val texts = Array<CharSequence>(chips.size) { i -> chips[i].text ?: "" }
+@@ -101,34 +102,8 @@ constructor(
+         }
+     }
+ 
+-    /**
+-     * Matches Launcher [com.android.launcher3.taskbar.RetroSystemBar.showTray]: prefer
+-     * `bar_tray` from `retro_ui_applied`, else `layout=system_bar`, else legacy persist prop.
+-     */
+-    private fun isTrayChipHostEnabled(): Boolean {
+-        val applied =
+-            Settings.Secure.getString(context.contentResolver, APPLIED_SETTING).orEmpty()
+-        if (applied.isNotEmpty()) {
+-            val map =
+-                applied
+-                    .split(';')
+-                    .mapNotNull { token ->
+-                        val i = token.indexOf('=')
+-                        if (i <= 0) null else token.substring(0, i) to token.substring(i + 1)
+-                    }
+-                    .toMap()
+-            return when (map["bar_tray"]) {
+-                "1" -> true
+-                "0" -> false
+-                else -> map["layout"] == "system_bar"
+-            }
+-        }
+-        return SystemProperties.get("persist.retro.ui_layout") == "system_bar"
+-    }
+-
+     private companion object {
+         const val TAG = "LauncherTrayChips"
+         const val SEND_DELAY_MS = 100L
+-        const val APPLIED_SETTING = "retro_ui_applied"
+     }
+ }
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/SmartDockTrayChipsForwarder.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/SmartDockTrayChipsForwarder.kt
+new file mode 100644
+index 000000000000..b19d2e37ae56
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/SmartDockTrayChipsForwarder.kt
+@@ -0,0 +1,120 @@
++/*
++ * Copyright (C) 2026 Navotpala Tech (Bliss Co-Labs Inc.)
++ *
++ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Navotpala-Commercial
++ * Part of retro-style (vendor/retro-style). Licensed under the GNU Affero General Public
++ * License v3.0, or under a commercial license from Navotpala Tech (info@navotpala.tech).
++ * See LICENSE and LICENSE_COMMERCIAL in vendor/retro-style.
++ */
++
++package com.android.systemui.statusbar.traychips
++
++import android.Manifest
++import android.content.BroadcastReceiver
++import android.content.Context
++import android.content.Intent
++import android.content.IntentFilter
++import android.os.Handler
++import android.os.UserHandle
++import android.util.Log
++import com.android.systemui.CoreStartable
++import com.android.systemui.broadcast.BroadcastDispatcher
++import com.android.systemui.dagger.SysUISingleton
++import com.android.systemui.dagger.qualifiers.Application
++import com.android.systemui.dagger.qualifiers.Main
++import com.android.systemui.shared.recents.TrayChipsBundle
++import javax.inject.Inject
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.flow.collectLatest
++import kotlinx.coroutines.launch
++
++/**
++ * Forwards [TrayChipRegistry] updates to SmartDock's system-tray island when the Launcher tray
++ * host is off (dock styles / stock layout own bottom chrome).
++ */
++@SysUISingleton
++class SmartDockTrayChipsForwarder
++@Inject
++constructor(
++    private val context: Context,
++    private val registry: TrayChipRegistry,
++    private val broadcastDispatcher: BroadcastDispatcher,
++    @Main private val mainHandler: Handler,
++    @Application private val applicationScope: CoroutineScope,
++) : CoreStartable {
++
++    private val send = Runnable { sendChips(lastChips) }
++    private var lastChips: List<PublishedTrayChip> = emptyList()
++
++    private val requestReceiver =
++        object : BroadcastReceiver() {
++            override fun onReceive(context: Context, intent: Intent?) {
++                if (intent?.action != TrayChipsBundle.ACTION_TRAY_CHIPS_REQUEST) return
++                mainHandler.post { schedule() }
++            }
++        }
++
++    override fun start() {
++        broadcastDispatcher.registerReceiver(
++            requestReceiver,
++            IntentFilter(TrayChipsBundle.ACTION_TRAY_CHIPS_REQUEST),
++            executor = null,
++            user = UserHandle.ALL,
++        )
++        applicationScope.launch {
++            registry.chips.collectLatest { chips ->
++                lastChips = chips
++                mainHandler.post { schedule() }
++            }
++        }
++        Log.i(TAG, "started (dockHost=${TrayChipBottomChrome.isSmartDockTrayHostEnabled(context)})")
++    }
++
++    private fun schedule() {
++        mainHandler.removeCallbacks(send)
++        mainHandler.postDelayed(send, SEND_DELAY_MS)
++    }
++
++    private fun sendChips(chips: List<PublishedTrayChip>) {
++        val forDock =
++            if (TrayChipBottomChrome.isSmartDockTrayHostEnabled(context)) chips else emptyList()
++        // Non-null CharSequence[] — nullable typed arrays drop KEY_TEXTS on the binder path.
++        val texts = Array<CharSequence>(forDock.size) { i -> forDock[i].text ?: "" }
++        val descriptions =
++            Array<CharSequence>(forDock.size) { i -> forDock[i].contentDescription ?: "" }
++        val bundle =
++            android.os.Bundle().apply {
++                putStringArray(TrayChipsBundle.KEY_IDS, forDock.map { it.stableId }.toTypedArray())
++                putParcelableArray(
++                    TrayChipsBundle.KEY_ICONS,
++                    forDock.map { it.icon }.toTypedArray(),
++                )
++                putCharSequenceArray(TrayChipsBundle.KEY_TEXTS, texts)
++                putCharSequenceArray(TrayChipsBundle.KEY_DESCRIPTIONS, descriptions)
++                putParcelableArray(
++                    TrayChipsBundle.KEY_CLICK_INTENTS,
++                    forDock.map { it.clickIntent }.toTypedArray(),
++                )
++                putBooleanArray(
++                    TrayChipsBundle.KEY_ACTIVES,
++                    forDock.map { it.active }.toBooleanArray(),
++                )
++            }
++        val intent =
++            Intent(TrayChipsBundle.ACTION_TRAY_CHIPS_CHANGED).apply {
++                putExtra(TrayChipsBundle.EXTRA_CHIPS, bundle)
++                // Prefer SmartDock; keep explicit so other apps with STATUS_BAR don't need it.
++                setPackage("cu.axel.smartdock")
++            }
++        context.sendBroadcastAsUser(
++            intent,
++            UserHandle.ALL,
++            Manifest.permission.STATUS_BAR,
++        )
++    }
++
++    private companion object {
++        const val TAG = "SmartDockTrayChips"
++        const val SEND_DELAY_MS = 100L
++    }
++}
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipBottomChrome.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipBottomChrome.kt
+new file mode 100644
+index 000000000000..f9289d445820
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipBottomChrome.kt
+@@ -0,0 +1,56 @@
++/*
++ * Copyright (C) 2026 Navotpala Tech (Bliss Co-Labs Inc.)
++ *
++ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Navotpala-Commercial
++ * Part of retro-style (vendor/retro-style). Licensed under the GNU Affero General Public
++ * License v3.0, or under a commercial license from Navotpala Tech (info@navotpala.tech).
++ * See LICENSE and LICENSE_COMMERCIAL in vendor/retro-style.
++ */
++
++package com.android.systemui.statusbar.traychips
++
++import android.content.Context
++import android.os.SystemProperties
++import android.provider.Settings
++
++/**
++ * Bottom-chrome mutex for TrayChip hosts: Launcher taskbar tray vs SmartDock system_tray.
++ * Matches [com.android.launcher3.taskbar.RetroSystemBar.showTray].
++ */
++object TrayChipBottomChrome {
++    private const val APPLIED_SETTING = "retro_ui_applied"
++    /** SmartDock.mk / addon default: `persist.bass.sd.enable_tray_chips=true`. */
++    private const val SMARTDOCK_TRAY_CHIPS_PROP = "persist.bass.sd.enable_tray_chips"
++
++    /** True when the Launcher/taskbar tray should host TrayChips. */
++    fun isLauncherTrayHostEnabled(context: Context): Boolean {
++        val applied =
++            Settings.Secure.getString(context.contentResolver, APPLIED_SETTING).orEmpty()
++        if (applied.isNotEmpty()) {
++            val map =
++                applied
++                    .split(';')
++                    .mapNotNull { token ->
++                        val i = token.indexOf('=')
++                        if (i <= 0) null else token.substring(0, i) to token.substring(i + 1)
++                    }
++                    .toMap()
++            return when (map["bar_tray"]) {
++                "1" -> true
++                "0" -> false
++                else -> map["layout"] == "system_bar"
++            }
++        }
++        return SystemProperties.get("persist.retro.ui_layout") == "system_bar"
++    }
++
++    /**
++     * True when SmartDock's dock tray island should host TrayChips: launcher tray host is off
++     * and the SmartDock vendor prop is not disabled.
++     */
++    fun isSmartDockTrayHostEnabled(context: Context): Boolean {
++        if (isLauncherTrayHostEnabled(context)) return false
++        val prop = SystemProperties.get(SMARTDOCK_TRAY_CHIPS_PROP, "true")
++        return prop != "0" && !prop.equals("false", ignoreCase = true)
++    }
++}
+-- 
+2.53.0
+
