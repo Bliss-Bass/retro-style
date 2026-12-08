@@ -1,0 +1,96 @@
+From 7cfc8bb4fdf1f06c3258aa3fff8e99a649c68202 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Tue, 8 Dec 2026 19:41:47 +0100
+Subject: [PATCH] SystemUI: Anchor Internet dialog to Retro Dual Shade panel
+ gravity.
+
+---
+ .../dialog/InternetDialogDelegateLegacy.java  |  2 +
+ .../qs/tiles/dialog/InternetDialogManager.kt  |  3 ++
+ .../shade/shared/model/RetroDialogGravity.kt  | 40 +++++++++++++++++++
+ 3 files changed, 45 insertions(+)
+ create mode 100644 packages/SystemUI/src/com/android/systemui/shade/shared/model/RetroDialogGravity.kt
+
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/tiles/dialog/InternetDialogDelegateLegacy.java b/packages/SystemUI/src/com/android/systemui/qs/tiles/dialog/InternetDialogDelegateLegacy.java
+index c9ffbee52e05..527da15036d3 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/tiles/dialog/InternetDialogDelegateLegacy.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/tiles/dialog/InternetDialogDelegateLegacy.java
+@@ -260,6 +260,8 @@ public class InternetDialogDelegateLegacy implements
+         if (!mAboveStatusBar) {
+             dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
+         }
++        // Match Dual Shade / Capiva: attach under status bar or above the tray.
++        com.android.systemui.shade.shared.model.RetroDialogGravity.apply(dialog.getWindow());
+ 
+         if (mDialog != null) {
+             mDialog.dismiss();
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/tiles/dialog/InternetDialogManager.kt b/packages/SystemUI/src/com/android/systemui/qs/tiles/dialog/InternetDialogManager.kt
+index d66815f8b49b..f16494b67b8b 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/tiles/dialog/InternetDialogManager.kt
++++ b/packages/SystemUI/src/com/android/systemui/qs/tiles/dialog/InternetDialogManager.kt
+@@ -33,6 +33,7 @@ import com.android.systemui.res.R
+ import com.android.systemui.retail.domain.interactor.RetailModeInteractor
+ import com.android.systemui.shade.domain.interactor.ShadeDialogContextInteractor
+ import com.android.systemui.shade.domain.interactor.ShadeModeInteractor
++import com.android.systemui.shade.shared.model.RetroDialogGravity
+ import com.android.systemui.statusbar.phone.SystemUIDialog
+ import javax.inject.Inject
+ import kotlinx.coroutines.CoroutineDispatcher
+@@ -72,6 +73,8 @@ constructor(
+             if (!aboveStatusBar) {
+                 dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+             }
++            // Match Dual Shade / Capiva: attach under status bar or above the tray.
++            RetroDialogGravity.apply(dialog.window)
+             return dialog
+         }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/shared/model/RetroDialogGravity.kt b/packages/SystemUI/src/com/android/systemui/shade/shared/model/RetroDialogGravity.kt
+new file mode 100644
+index 000000000000..d8c729396e21
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/shade/shared/model/RetroDialogGravity.kt
+@@ -0,0 +1,40 @@
++/*
++ * Copyright (C) 2026 Navotpala Tech (Bliss Co-Labs Inc.)
++ *
++ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Navotpala-Commercial
++ * Part of retro-style (vendor/retro-style). Licensed under the GNU Affero General Public
++ * License v3.0, or under a commercial license from Navotpala Tech (info@navotpala.tech).
++ * See LICENSE and LICENSE_COMMERCIAL in vendor/retro-style.
++ */
++
++package com.android.systemui.shade.shared.model
++
++import android.view.Gravity
++import android.view.Window
++import android.view.WindowManager
++
++/**
++ * Anchors floating SystemUI dialogs the same way Dual Shade panels do: under the status bar
++ * (`anchor=top_end`) or above the taskbar/tray (`anchor=bottom_end`).
++ */
++object RetroDialogGravity {
++    private const val MARGIN_DP = 8
++    private const val BAR_CLEARANCE_DP = 56
++
++    @JvmStatic
++    fun apply(window: Window?) {
++        window ?: return
++        val density = window.context.resources.displayMetrics.density
++        val margin = (MARGIN_DP * density).toInt()
++        val clearance = (BAR_CLEARANCE_DP * density).toInt()
++        val bottom = ShadePanelAnchor.isBottom
++        window.setGravity(
++            (if (bottom) Gravity.BOTTOM else Gravity.TOP) or Gravity.CENTER_HORIZONTAL
++        )
++        window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
++        window.attributes =
++            window.attributes.apply {
++                y = margin + clearance
++            }
++    }
++}
+-- 
+2.53.0
+
