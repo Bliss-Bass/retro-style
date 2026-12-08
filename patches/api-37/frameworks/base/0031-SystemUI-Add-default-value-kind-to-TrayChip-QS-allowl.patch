@@ -1,0 +1,308 @@
+From e481c5a0ef0c61c86c879e56349f7ca155cd4426 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Tue, 8 Dec 2026 19:08:28 +0100
+Subject: [PATCH] SystemUI: Add default/value kind to TrayChip QS allowlist
+ entries.
+
+Caffeine publishes secondaryLabel when active; toggle chips stay
+icon-only. Allowlist tokens accept spec=value for the Settings UI.
+---
+ .../statusbar/traychips/QsTrayChipBridge.kt   | 41 +++++++++--
+ .../traychips/QsTrayChipPinHelper.kt          |  8 +++
+ .../statusbar/traychips/QsTrayChipSpecs.kt    | 69 ++++++++++++++++---
+ .../statusbar/traychips/TrayChipRow.kt        |  8 ++-
+ 4 files changed, 110 insertions(+), 16 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
+index d5ab76c75e4c..073feec72985 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
+@@ -54,6 +54,7 @@ constructor(
+ 
+     @Volatile private var lastPinned: List<String> = emptyList()
+     @Volatile private var lastAllowlist: List<String> = emptyList()
++    @Volatile private var lastAllowEntries: List<TrayChipAllowEntry> = emptyList()
+     @Volatile private var lastActive: List<String> = emptyList()
+ 
+     private val settingObserver =
+@@ -88,9 +89,11 @@ constructor(
+     private fun reconcile() {
+         val cr = context.contentResolver
+         val pinned = QsTrayChipPinHelper.getPinned(cr)
+-        val allow = QsTrayChipPinHelper.getAllowlist(cr)
++        val entries = QsTrayChipPinHelper.getAllowEntries(cr)
++        val allow = entries.map { it.spec }
+         lastPinned = pinned
+         lastAllowlist = allow
++        lastAllowEntries = entries
+         val active =
+             pinned.filter { QsTrayChipSpecs.isAllowlisted(it, allow) }.distinctBy {
+                 QsTrayChipSpecs.canonical(it)
+@@ -103,6 +106,10 @@ constructor(
+         for (spec in toDrop) {
+             unwatch(spec)
+         }
++        for (watch in tileCallbacks.values) {
++            watch.kind = QsTrayChipSpecs.kindFor(watch.spec, entries)
++            watch.rebuildFromLastState()
++        }
+         val chips = ArrayList<Pair<TrayChip, Boolean>>()
+         for (spec in active) {
+             val cleaned = QsTrayChipSpecs.clean(spec)
+@@ -187,12 +194,12 @@ constructor(
+     override fun dump(pw: PrintWriter, args: Array<out String>) {
+         pw.println("QsTrayChipBridge:")
+         pw.println("  pinned=$lastPinned")
+-        pw.println("  allowlist=$lastAllowlist")
++        pw.println("  allowlist=$lastAllowEntries")
+         pw.println("  active=$lastActive")
+         pw.println("  watching=${tileCallbacks.keys}")
+         for ((spec, watch) in tileCallbacks) {
+             pw.println(
+-                "  tile[$spec] label=${watch.lastLabel} qsActive=${watch.lastActive} visible=${watch.lastChip?.isVisible}"
++                "  tile[$spec] label=${watch.lastLabel} kind=${watch.kind} qsActive=${watch.lastActive} text=${watch.lastChip?.text} visible=${watch.lastChip?.isVisible}"
+             )
+         }
+     }
+@@ -201,20 +208,36 @@ constructor(
+         @Volatile var lastChip: TrayChip? = null
+         @Volatile var lastLabel: CharSequence? = null
+         @Volatile var lastActive: Boolean = true
++        @Volatile var kind: TrayChipKind = TrayChipKind.DEFAULT
++        @Volatile private var lastState: QSTile.State? = null
++
++        init {
++            kind = QsTrayChipSpecs.kindFor(spec, lastAllowEntries)
++        }
+ 
+         override fun onStateChanged(state: QSTile.State) {
+             lastLabel = state.label
++            lastState = state
+             // Mic/camera keep the same glyph (animated slash often bakes identically); hosts dim
+             // inactive chips from this flag.
+             lastActive = state.state == Tile.STATE_ACTIVE
+-            val chip = stateToChip(spec, state) ?: return
++            val chip = stateToChip(spec, state, kind) ?: return
+             lastChip = chip
+             // Callbacks can arrive off-main; publish back on main with the rest of tile ops.
+             mainHandler.post { reconcilePublishFromWatches() }
+         }
++
++        fun rebuildFromLastState() {
++            val state = lastState ?: return
++            lastChip = stateToChip(spec, state, kind) ?: return
++        }
+     }
+ 
+     private fun reconcilePublishFromWatches() {
++        for (watch in tileCallbacks.values) {
++            watch.kind = QsTrayChipSpecs.kindFor(watch.spec, lastAllowEntries)
++            watch.rebuildFromLastState()
++        }
+         val chips =
+             tileCallbacks.values.mapNotNull { watch ->
+                 watch.lastChip?.let { it to watch.lastActive }
+@@ -222,14 +245,17 @@ constructor(
+         registry.setProviderChipsWithActive(providerCn, chips)
+     }
+ 
+-    private fun stateToChip(spec: String, state: QSTile.State): TrayChip? {
++    private fun stateToChip(spec: String, state: QSTile.State, kind: TrayChipKind): TrayChip? {
+         if (state.disabledByPolicy) {
+             return TrayChip.Builder(spec).setVisible(false).build()
+         }
+         val icon = qsIconToIcon(state) ?: Icon.createWithResource(context, android.R.drawable.ic_menu_manage)
+-        // Tray is icon-only; a11y/tooltip use contentDescription. On/off is chip chrome (active).
++        val secondary = state.secondaryLabel?.takeIf { it.isNotBlank() }
++        // VALUE chips show compact secondaryLabel when active (Caffeine timer). DEFAULT is icon-only.
++        val valueText =
++            if (kind == TrayChipKind.VALUE && state.state == Tile.STATE_ACTIVE) secondary else null
+         val description =
+-            listOfNotNull(state.label, state.secondaryLabel?.takeIf { it.isNotBlank() })
++            listOfNotNull(state.label, secondary)
+                 .joinToString(" — ")
+                 .ifBlank { state.contentDescription }
+         val click =
+@@ -243,6 +269,7 @@ constructor(
+             )
+         return TrayChip.Builder(spec)
+             .setIcon(icon)
++            .setText(valueText)
+             .setContentDescription(description)
+             .setClickIntent(click)
+             .setVisible(true)
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipPinHelper.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipPinHelper.kt
+index 5712e81ffb00..2133782584c1 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipPinHelper.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipPinHelper.kt
+@@ -21,6 +21,14 @@ object QsTrayChipPinHelper {
+             Settings.Secure.getString(resolver, QsTrayChipSpecs.ALLOWLIST_SETTING)
+         )
+ 
++    fun getAllowEntries(resolver: ContentResolver): List<TrayChipAllowEntry> =
++        QsTrayChipSpecs.resolveAllowEntries(
++            Settings.Secure.getString(resolver, QsTrayChipSpecs.ALLOWLIST_SETTING)
++        )
++
++    fun kindFor(resolver: ContentResolver, spec: String): TrayChipKind =
++        QsTrayChipSpecs.kindFor(spec, getAllowEntries(resolver))
++
+     fun isPinned(resolver: ContentResolver, spec: String): Boolean =
+         getPinned(resolver).any { QsTrayChipSpecs.matches(it, spec) }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipSpecs.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipSpecs.kt
+index 58b44c6e2870..3b9939d9521b 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipSpecs.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipSpecs.kt
+@@ -9,9 +9,23 @@ package com.android.systemui.statusbar.traychips
+ import android.provider.Settings
+ import android.text.TextUtils
+ 
++/** How a pinned QS tile presents in the Bass tray. */
++enum class TrayChipKind {
++    /** Icon only; on/off from active dimming. */
++    DEFAULT,
++    /** Icon + compact value text (secondaryLabel) when active — e.g. Caffeine timer. */
++    VALUE,
++}
++
++/** One allowlist row: tile spec + presentation kind (mirrors the future Settings UI). */
++data class TrayChipAllowEntry(val spec: String, val kind: TrayChipKind = TrayChipKind.DEFAULT)
++
+ /** Parse / normalize QS tile specs for tray pinning. */
+ object QsTrayChipSpecs {
+-    /** Seed allowlist — expand as tiles prove practical on taskbar / DesktopStatusBar. */
++    /**
++     * Seed allowlist — expand as tiles prove practical on taskbar / DesktopStatusBar.
++     * Entries may be bare (`wifi`) or `spec=kind` (`caffeine=value`).
++     */
+     val DEFAULT_ALLOWLIST =
+         listOf(
+             "wifi",
+@@ -23,12 +37,18 @@ object QsTrayChipSpecs {
+             "airplane",
+             "dark",
+             "rotation",
+-            "caffeine",
++            "caffeine=value",
+             "mictoggle",
+             "cameratoggle",
+             "location",
+         )
+ 
++    /**
++     * When an allowlist entry omits `=kind`, these specs still publish as [TrayChipKind.VALUE].
++     * Future Settings UI will set kind explicitly per row.
++     */
++    private val IMPLIED_VALUE_SPECS = setOf("caffeine")
++
+     private val ALIASES =
+         mapOf(
+             "wifi" to "internet",
+@@ -46,6 +66,30 @@ object QsTrayChipSpecs {
+ 
+     fun joinSpecs(specs: Collection<String>): String = specs.joinToString(":")
+ 
++    /** Format for Secure / Settings UI: bare spec or `spec=value` / `spec=default`. */
++    fun formatEntry(spec: String, kind: TrayChipKind): String {
++        val cleaned = clean(spec)
++        return when (kind) {
++            TrayChipKind.DEFAULT -> cleaned
++            TrayChipKind.VALUE -> "$cleaned=value"
++        }
++    }
++
++    fun parseAllowEntry(raw: String): TrayChipAllowEntry {
++        val parts = raw.split('=', limit = 2)
++        val spec = clean(parts[0].trim())
++        val token = parts.getOrNull(1)?.trim()?.lowercase()
++        val kind =
++            when (token) {
++                "value", "valued" -> TrayChipKind.VALUE
++                "default", "icon", "toggle" -> TrayChipKind.DEFAULT
++                null, "" ->
++                    if (spec in IMPLIED_VALUE_SPECS) TrayChipKind.VALUE else TrayChipKind.DEFAULT
++                else -> TrayChipKind.DEFAULT
++            }
++        return TrayChipAllowEntry(spec, kind)
++    }
++
+     /** Canonical key for membership tests (first alias family member). */
+     fun canonical(spec: String): String {
+         val cleaned = clean(spec)
+@@ -58,12 +102,14 @@ object QsTrayChipSpecs {
+     }
+ 
+     fun clean(spec: String): String {
++        // Strip optional `=kind` from allowlist tokens first.
++        val withoutKind = spec.substringBefore('=')
+         // Drop SmartDock-style size suffixes (:1x1 / :2x1) without breaking custom(...).
+-        if (spec.startsWith("custom(")) {
+-            val end = spec.lastIndexOf(')')
+-            return if (end >= 0) spec.substring(0, end + 1) else spec
++        if (withoutKind.startsWith("custom(")) {
++            val end = withoutKind.lastIndexOf(')')
++            return if (end >= 0) withoutKind.substring(0, end + 1) else withoutKind
+         }
+-        return spec.substringBefore(':')
++        return withoutKind.substringBefore(':')
+     }
+ 
+     fun matches(a: String, b: String): Boolean {
+@@ -77,11 +123,18 @@ object QsTrayChipSpecs {
+         return allowlist.any { matches(spec, it) }
+     }
+ 
+-    fun resolveAllowlist(secureValue: String?): List<String> {
++    fun resolveAllowlist(secureValue: String?): List<String> =
++        resolveAllowEntries(secureValue).map { it.spec }
++
++    fun resolveAllowEntries(secureValue: String?): List<TrayChipAllowEntry> {
+         val fromSecure = splitSpecs(secureValue)
+-        return if (fromSecure.isEmpty()) DEFAULT_ALLOWLIST else fromSecure
++        val raw = if (fromSecure.isEmpty()) DEFAULT_ALLOWLIST else fromSecure
++        return raw.map { parseAllowEntry(it) }.distinctBy { canonical(it.spec) }
+     }
+ 
++    fun kindFor(spec: String, entries: List<TrayChipAllowEntry>): TrayChipKind =
++        entries.firstOrNull { matches(spec, it.spec) }?.kind ?: TrayChipKind.DEFAULT
++
+     const val PINNED_SETTING = Settings.Secure.TRAY_PINNED_QS_TILES
+     const val ALLOWLIST_SETTING = Settings.Secure.TRAY_QS_PIN_ALLOWLIST
+ }
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRow.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRow.kt
+index 767bfc148110..fb613c4caacb 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRow.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRow.kt
+@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.layout.size
+ import androidx.compose.foundation.layout.widthIn
++import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.collectAsState
+ import androidx.compose.runtime.getValue
+@@ -28,6 +29,7 @@ import androidx.compose.ui.draw.alpha
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
+ import com.android.systemui.common.shared.model.ContentDescription
+ import com.android.systemui.common.shared.model.Icon as IconModel
+ import com.android.systemui.common.ui.compose.Icon
+@@ -84,7 +86,11 @@ fun TrayChipRow(
+                         )
+                     }
+                 }
+-                // Tray chips are icon-only; labels stay in contentDescription for a11y.
++                // VALUE-kind chips (e.g. Caffeine) publish compact text when active.
++                val text = chip.text
++                if (!text.isNullOrEmpty()) {
++                    Text(text = text.toString(), color = tint, fontSize = 12.sp, maxLines = 1)
++                }
+             }
+         }
+     }
+-- 
+2.53.0
+

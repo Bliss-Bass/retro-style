@@ -1,0 +1,36 @@
+From 9eb2279dcb8b80b40ab60750293ddde9bc7c023b Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Tue, 8 Dec 2026 19:08:28 +0100
+Subject: [PATCH] Taskbar: Show VALUE-kind TrayChip text beside the icon.
+
+DEFAULT chips stay icon-only; Caffeine timer text appears when active.
+
+Change-Id: I283c6ce73bac6417473b1775d337da03e1b8983d
+---
+ .../android/launcher3/taskbar/TaskbarSystemTrayView.kt | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt b/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt
+index d7b7c8d3e7..8f7571f28d 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarSystemTrayView.kt
+@@ -333,7 +333,15 @@ class TaskbarSystemTrayView(
+                 styleIcon(view, themeIconColor)
+                 chip.addView(view)
+             }
+-            // Tray chips are icon-only; labels stay in contentDescription for a11y.
++            // VALUE-kind chips publish compact text (Caffeine timer); DEFAULT stays icon-only.
++            if (!text.isNullOrEmpty()) {
++                val label = TextView(context)
++                label.text = text
++                label.setTextColor(themeIconColor)
++                label.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (kitKat) 16f else 12f)
++                label.setPadding(0, 0, dp(4f), 0)
++                chip.addView(label)
++            }
+             val click = clicks.getOrNull(i)
+             if (click != null) {
+                 chip.isClickable = true
+-- 
+2.53.0
+
