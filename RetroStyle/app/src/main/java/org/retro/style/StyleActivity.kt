@@ -341,8 +341,9 @@ class StyleActivity : AppCompatActivity() {
         val systemBar = draft.isSystemBar()
         findViewById<MaterialButton>(R.id.advanced_bar_background).isEnabled = systemBar
         findViewById<MaterialButton>(R.id.advanced_bar_buttons).isEnabled = systemBar
+        // Hide top status bar applies for system_bar and SmartDock dock chrome (stock layout).
         findViewById<MaterialSwitch>(R.id.advanced_hide_status_bar).apply {
-            isEnabled = systemBar
+            isEnabled = true
             isChecked = draft.hideStatusBar
         }
 

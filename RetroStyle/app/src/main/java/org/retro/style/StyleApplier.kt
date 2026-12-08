@@ -137,7 +137,9 @@ object StyleApplier {
                     setOverlay(om, other.overlay(target), other.id == pack.id, user) or resourcesChanged
             }
         }
-        val hideStatusBar = systemBar && (pack.isKitKatSkin || StyleSettings.hideStatusBar(cr))
+        // Honor the setting for system_bar and dock chrome; KitKat system bar always hides.
+        val hideStatusBar =
+            StyleSettings.hideStatusBar(cr) || (systemBar && pack.isKitKatSkin)
         val statusBarChanged = isOverlayEnabled(om, STATUS_BAR_OVERLAY, user) != hideStatusBar
         resourcesChanged = setOverlay(om, STATUS_BAR_OVERLAY, hideStatusBar, user) or resourcesChanged
         if (systemBar) {

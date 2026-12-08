@@ -102,6 +102,6 @@
     <string name="transparency_glass">Glass-like</string>
     <string name="transparency_strong">Strongly translucent</string>
 
-    <string name="hide_status_bar">Hide the top status bar on the tablet system bar</string>
-    <string name="footer">KitKat styles always use the tablet system bar and hide the top status bar there. Apply writes the style and may restart SystemUI and the launcher.</string>
+    <string name="hide_status_bar">Hide the top status bar</string>
+    <string name="footer">KitKat styles always use the tablet system bar and hide the top status bar there. Hide top status bar also works with SmartDock dock chrome. Apply writes the style and may restart SystemUI and the launcher.</string>
 </resources>
