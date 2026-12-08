@@ -1,0 +1,557 @@
+From d0fd326977724aefb97f2f8d43116876ec558e18 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Tue, 8 Dec 2026 16:47:44 +0100
+Subject: [PATCH] SystemUI: Pin QS tiles to tray via live QSTile bridge and
+ allowlist.
+
+---
+ packages/SystemUI/res/values/strings.xml      |   6 +
+ .../systemui/qs/tileimpl/QSTileImpl.java      |  45 +++-
+ .../phone/dagger/StatusBarPhoneModule.kt      |   6 +
+ .../statusbar/traychips/QsTrayChipBridge.kt   | 217 ++++++++++++++++++
+ .../traychips/QsTrayChipClickReceiver.kt      |  45 ++++
+ .../traychips/QsTrayChipPinHelper.kt          |  59 +++++
+ .../statusbar/traychips/QsTrayChipSpecs.kt    |  84 +++++++
+ 7 files changed, 460 insertions(+), 2 deletions(-)
+ create mode 100644 packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
+ create mode 100644 packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipClickReceiver.kt
+ create mode 100644 packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipPinHelper.kt
+ create mode 100644 packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipSpecs.kt
+
+diff --git a/packages/SystemUI/res/values/strings.xml b/packages/SystemUI/res/values/strings.xml
+index d025a3ff3a9d..ffbb0af4f7bb 100644
+--- a/packages/SystemUI/res/values/strings.xml
++++ b/packages/SystemUI/res/values/strings.xml
+@@ -5062,4 +5062,10 @@
+     <!-- Accessibility label for the thumbs down button on attribution dialog. [CHAR_LIMIT=NONE] -->
+     <string name="ace_attribution_thumbs_down_button_accessibility_description">Thumbs down feedback button</string>
+ 
++    <!-- Bass TrayChip: long-press QS tile → pin to taskbar / DesktopStatusBar chip row. -->
++    <string name="tray_qs_pin_dialog_title">Quick Settings</string>
++    <string name="tray_qs_pin_to_tray">Pin to tray</string>
++    <string name="tray_qs_unpin_from_tray">Unpin from tray</string>
++    <string name="tray_qs_open_tile_settings">Open settings</string>
++
+ </resources>
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSTileImpl.java b/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSTileImpl.java
+index 67d901ec836c..e8c10403d9cf 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSTileImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/tileimpl/QSTileImpl.java
+@@ -69,6 +69,10 @@ import com.android.systemui.qs.QSEvent;
+ import com.android.systemui.qs.QSHost;
+ import com.android.systemui.qs.QsEventLogger;
+ import com.android.systemui.qs.logging.QSLogger;
++import com.android.systemui.res.R;
++import com.android.systemui.statusbar.traychips.QsTrayChipPinHelper;
++
++import android.app.AlertDialog;
+ 
+ import java.io.PrintWriter;
+ import java.util.Objects;
+@@ -433,11 +437,48 @@ public abstract class QSTileImpl<TState extends State> implements QSTile, Lifecy
+      * @param expandable {@link Expandable} from which the opening window will be animated.
+      */
+     protected void handleLongClick(@Nullable Expandable expandable) {
++        // Offer Pin/Unpin to tray for every QS tile; allowlist gates publish separately.
++        mUiHandler.post(() -> showTrayPinLongClickMenu(expandable));
++    }
++
++    private void showTrayPinLongClickMenu(@Nullable Expandable expandable) {
++        final String spec = getTileSpec();
++        if (spec == null || spec.isEmpty()) {
++            launchLongClickIntent(expandable);
++            return;
++        }
++        final boolean pinned = QsTrayChipPinHelper.INSTANCE.isPinned(
++                mContext.getContentResolver(), spec);
++        final CharSequence pinLabel = mContext.getString(
++                pinned ? R.string.tray_qs_unpin_from_tray : R.string.tray_qs_pin_to_tray);
++        final CharSequence openLabel = mContext.getString(R.string.tray_qs_open_tile_settings);
++        final CharSequence title = mState != null && mState.label != null
++                ? mState.label
++                : mContext.getString(R.string.tray_qs_pin_dialog_title);
++        new AlertDialog.Builder(mContext)
++                .setTitle(title)
++                .setItems(
++                        new CharSequence[] { pinLabel, openLabel },
++                        (d, which) -> {
++                            if (which == 0) {
++                                QsTrayChipPinHelper.INSTANCE.togglePin(
++                                        mContext.getContentResolver(), spec);
++                            } else {
++                                launchLongClickIntent(expandable);
++                            }
++                        })
++                .show();
++    }
++
++    private void launchLongClickIntent(@Nullable Expandable expandable) {
++        Intent intent = getLongClickIntent();
++        if (intent == null) {
++            return;
++        }
+         ActivityTransitionAnimator.Controller animationController =
+                 expandable != null ? expandable.activityTransitionController(
+                         InteractionJankMonitor.CUJ_SHADE_APP_LAUNCH_FROM_QS_TILE) : null;
+-        mActivityStarter.postStartActivityDismissingKeyguard(getLongClickIntent(), 0,
+-                animationController);
++        mActivityStarter.postStartActivityDismissingKeyguard(intent, 0, animationController);
+     }
+ 
+     /**
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/dagger/StatusBarPhoneModule.kt b/packages/SystemUI/src/com/android/systemui/statusbar/phone/dagger/StatusBarPhoneModule.kt
+index 2cc889fe2a7a..fc0d78c9ead4 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/dagger/StatusBarPhoneModule.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/dagger/StatusBarPhoneModule.kt
+@@ -42,6 +42,7 @@ import com.android.systemui.statusbar.phone.CentralSurfacesCommandQueueCallbacks
+ import com.android.systemui.statusbar.phone.MultiDisplayAutoHideControllerStore
+ import com.android.systemui.statusbar.phone.ui.LauncherStatusIconsForwarder
+ import com.android.systemui.statusbar.traychips.LauncherTrayChipsForwarder
++import com.android.systemui.statusbar.traychips.QsTrayChipBridge
+ import com.android.systemui.statusbar.traychips.TrayChipCoordinator
+ import com.android.systemui.statusbar.window.StatusBarWindowControllerStore
+ import dagger.Binds
+@@ -134,6 +135,11 @@ interface StatusBarPhoneModule {
+     @ClassKey(LauncherTrayChipsForwarder::class)
+     fun launcherTrayChipsForwarder(impl: LauncherTrayChipsForwarder): CoreStartable
+ 
++    @Binds
++    @IntoMap
++    @ClassKey(QsTrayChipBridge::class)
++    fun qsTrayChipBridge(impl: QsTrayChipBridge): CoreStartable
++
+     companion object {
+ 
+         // Dagger doesn't support providing AssistedInject types, without a qualifier. Using the
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
+new file mode 100644
+index 000000000000..f51e897e84c4
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
+@@ -0,0 +1,217 @@
++/*
++ * Copyright (C) 2026 Navotpala Tech (Bliss Co-Labs Inc.)
++ *
++ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Navotpala-Commercial
++ */
++
++package com.android.systemui.statusbar.traychips
++
++import android.app.PendingIntent
++import android.bass.tray.TrayChip
++import android.content.ComponentName
++import android.content.Context
++import android.content.Intent
++import android.content.IntentFilter
++import android.database.ContentObserver
++import android.graphics.Bitmap
++import android.graphics.Canvas
++import android.graphics.drawable.Drawable
++import android.graphics.drawable.Icon
++import android.net.Uri
++import android.os.Handler
++import android.provider.Settings
++import android.util.Log
++import com.android.systemui.CoreStartable
++import com.android.systemui.dagger.SysUISingleton
++import com.android.systemui.dagger.qualifiers.Background
++import com.android.systemui.dagger.qualifiers.Main
++import com.android.systemui.plugins.qs.QSTile
++import com.android.systemui.qs.QSHost
++import dagger.Lazy
++import java.io.PrintWriter
++import javax.inject.Inject
++
++/**
++ * Publishes pinned ∩ allowlisted QS tiles into [TrayChipRegistry] using live in-process
++ * [QSTile] state. Pin UX is available for all tiles; allowlist gates tray publish.
++ */
++@SysUISingleton
++class QsTrayChipBridge
++@Inject
++constructor(
++    private val context: Context,
++    private val registry: TrayChipRegistry,
++    private val qsHost: Lazy<QSHost>,
++    private val clickReceiver: QsTrayChipClickReceiver,
++    @Main private val mainHandler: Handler,
++    @Background private val bgHandler: Handler,
++) : CoreStartable {
++
++    private val providerCn = ComponentName(context, QsTrayChipBridge::class.java)
++    private val tileCallbacks = linkedMapOf<String, TileWatch>()
++
++    @Volatile private var lastPinned: List<String> = emptyList()
++    @Volatile private var lastAllowlist: List<String> = emptyList()
++    @Volatile private var lastActive: List<String> = emptyList()
++
++    private val settingObserver =
++        object : ContentObserver(mainHandler) {
++            override fun onChange(selfChange: Boolean, uri: Uri?) {
++                bgHandler.post { reconcile() }
++            }
++        }
++
++    override fun start() {
++        context.registerReceiver(
++            clickReceiver,
++            IntentFilter(QsTrayChipClickReceiver.ACTION),
++            Context.RECEIVER_EXPORTED,
++        )
++        val cr = context.contentResolver
++        cr.registerContentObserver(
++            Settings.Secure.getUriFor(QsTrayChipSpecs.PINNED_SETTING),
++            false,
++            settingObserver,
++        )
++        cr.registerContentObserver(
++            Settings.Secure.getUriFor(QsTrayChipSpecs.ALLOWLIST_SETTING),
++            false,
++            settingObserver,
++        )
++        bgHandler.post { reconcile() }
++    }
++
++    private fun reconcile() {
++        val cr = context.contentResolver
++        val pinned = QsTrayChipPinHelper.getPinned(cr)
++        val allow = QsTrayChipPinHelper.getAllowlist(cr)
++        lastPinned = pinned
++        lastAllowlist = allow
++        val active =
++            pinned.filter { QsTrayChipSpecs.isAllowlisted(it, allow) }.distinctBy {
++                QsTrayChipSpecs.canonical(it)
++            }
++        lastActive = active
++
++        val keep = active.map { QsTrayChipSpecs.clean(it) }.toSet()
++        val toDrop = tileCallbacks.keys.filter { it !in keep && keep.none { k -> QsTrayChipSpecs.matches(k, it) } }
++        for (spec in toDrop) {
++            unwatch(spec)
++        }
++        val chips = ArrayList<TrayChip>()
++        for (spec in active) {
++            val cleaned = QsTrayChipSpecs.clean(spec)
++            val watch = tileCallbacks[cleaned] ?: watch(cleaned) ?: continue
++            watch.lastChip?.let { chips.add(it) }
++        }
++        mainHandler.post {
++            registry.setProviderChips(providerCn, chips)
++            Log.i(TAG, "publish active=$active chips=${chips.size}")
++        }
++    }
++
++    private fun watch(spec: String): TileWatch? {
++        val tile = qsHost.get().createTile(spec)
++        if (tile == null) {
++            Log.w(TAG, "createTile failed: $spec")
++            return null
++        }
++        tile.setTileSpec(spec)
++        val watch = TileWatch(spec, tile)
++        tile.addCallback(watch)
++        // Keep tile listening so state/icon stay fresh while pinned.
++        tile.setListening(this, true)
++        tile.refreshState()
++        tileCallbacks[spec] = watch
++        return watch
++    }
++
++    private fun unwatch(spec: String) {
++        val watch = tileCallbacks.remove(spec) ?: return
++        try {
++            watch.tile.removeCallback(watch)
++            watch.tile.setListening(this, false)
++            watch.tile.destroy()
++        } catch (t: Throwable) {
++            Log.w(TAG, "unwatch $spec", t)
++        }
++    }
++
++    override fun dump(pw: PrintWriter, args: Array<out String>) {
++        pw.println("QsTrayChipBridge:")
++        pw.println("  pinned=$lastPinned")
++        pw.println("  allowlist=$lastAllowlist")
++        pw.println("  active=$lastActive")
++        pw.println("  watching=${tileCallbacks.keys}")
++        for ((spec, watch) in tileCallbacks) {
++            pw.println(
++                "  tile[$spec] label=${watch.lastLabel} text=${watch.lastChip?.text} visible=${watch.lastChip?.isVisible}"
++            )
++        }
++    }
++
++    private inner class TileWatch(val spec: String, val tile: QSTile) : QSTile.Callback {
++        @Volatile var lastChip: TrayChip? = null
++        @Volatile var lastLabel: CharSequence? = null
++
++        override fun onStateChanged(state: QSTile.State) {
++            lastLabel = state.label
++            val chip = stateToChip(spec, state) ?: return
++            lastChip = chip
++            bgHandler.post { reconcilePublishFromWatches() }
++        }
++    }
++
++    private fun reconcilePublishFromWatches() {
++        val chips = tileCallbacks.values.mapNotNull { it.lastChip }
++        mainHandler.post {
++            registry.setProviderChips(providerCn, chips)
++        }
++    }
++
++    private fun stateToChip(spec: String, state: QSTile.State): TrayChip? {
++        if (state.disabledByPolicy) {
++            return TrayChip.Builder(spec).setVisible(false).build()
++        }
++        val icon = qsIconToIcon(state) ?: Icon.createWithResource(context, android.R.drawable.ic_menu_manage)
++        val text =
++            state.secondaryLabel?.takeIf { it.isNotBlank() }
++                ?: state.label
++        val click =
++            PendingIntent.getBroadcast(
++                context,
++                spec.hashCode(),
++                Intent(QsTrayChipClickReceiver.ACTION)
++                    .setPackage(context.packageName)
++                    .putExtra(QsTrayChipClickReceiver.EXTRA_SPEC, spec),
++                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
++            )
++        return TrayChip.Builder(spec)
++            .setIcon(icon)
++            .setText(text)
++            .setContentDescription(state.contentDescription ?: state.label)
++            .setClickIntent(click)
++            .setVisible(true)
++            .build()
++    }
++
++    private fun qsIconToIcon(state: QSTile.State): Icon? {
++        val qsIcon = state.iconSupplier?.get() ?: state.icon ?: return null
++        val drawable = qsIcon.getDrawable(context) ?: return null
++        return drawableToIcon(drawable)
++    }
++
++    private fun drawableToIcon(drawable: Drawable): Icon {
++        val w = (drawable.intrinsicWidth.takeIf { it > 0 } ?: 48)
++        val h = (drawable.intrinsicHeight.takeIf { it > 0 } ?: 48)
++        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
++        val canvas = Canvas(bitmap)
++        drawable.setBounds(0, 0, w, h)
++        drawable.draw(canvas)
++        return Icon.createWithBitmap(bitmap)
++    }
++
++    private companion object {
++        const val TAG = "QsTrayChipBridge"
++    }
++}
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipClickReceiver.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipClickReceiver.kt
+new file mode 100644
+index 000000000000..255c7a58da78
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipClickReceiver.kt
+@@ -0,0 +1,45 @@
++/*
++ * Copyright (C) 2026 Navotpala Tech (Bliss Co-Labs Inc.)
++ *
++ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Navotpala-Commercial
++ */
++
++package com.android.systemui.statusbar.traychips
++
++import android.content.BroadcastReceiver
++import android.content.Context
++import android.content.Intent
++import android.util.Log
++import com.android.systemui.dagger.SysUISingleton
++import com.android.systemui.qs.QSHost
++import dagger.Lazy
++import javax.inject.Inject
++
++/** Dispatches tray-chip clicks to the live QS tile. */
++@SysUISingleton
++class QsTrayChipClickReceiver
++@Inject
++constructor(
++    private val qsHost: Lazy<QSHost>,
++) : BroadcastReceiver() {
++    override fun onReceive(context: Context, intent: Intent) {
++        if (intent.action != ACTION) return
++        val spec = intent.getStringExtra(EXTRA_SPEC) ?: return
++        val tile = qsHost.get().createTile(spec)
++        if (tile == null) {
++            Log.w(TAG, "No QS tile for click: $spec")
++            return
++        }
++        try {
++            tile.click(/* expandable= */ null)
++        } catch (t: Throwable) {
++            Log.w(TAG, "QS tile click failed for $spec", t)
++        }
++    }
++
++    companion object {
++        private const val TAG = "QsTrayChipClick"
++        const val ACTION = "com.android.systemui.action.TRAY_QS_CHIP_CLICK"
++        const val EXTRA_SPEC = "spec"
++    }
++}
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipPinHelper.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipPinHelper.kt
+new file mode 100644
+index 000000000000..5712e81ffb00
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipPinHelper.kt
+@@ -0,0 +1,59 @@
++/*
++ * Copyright (C) 2026 Navotpala Tech (Bliss Co-Labs Inc.)
++ *
++ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Navotpala-Commercial
++ */
++
++package com.android.systemui.statusbar.traychips
++
++import android.content.ContentResolver
++import android.provider.Settings
++
++/** Read/write tray QS pin Secure settings. */
++object QsTrayChipPinHelper {
++    fun getPinned(resolver: ContentResolver): List<String> =
++        QsTrayChipSpecs.splitSpecs(
++            Settings.Secure.getString(resolver, QsTrayChipSpecs.PINNED_SETTING)
++        )
++
++    fun getAllowlist(resolver: ContentResolver): List<String> =
++        QsTrayChipSpecs.resolveAllowlist(
++            Settings.Secure.getString(resolver, QsTrayChipSpecs.ALLOWLIST_SETTING)
++        )
++
++    fun isPinned(resolver: ContentResolver, spec: String): Boolean =
++        getPinned(resolver).any { QsTrayChipSpecs.matches(it, spec) }
++
++    fun setPinned(resolver: ContentResolver, specs: List<String>) {
++        Settings.Secure.putString(
++            resolver,
++            QsTrayChipSpecs.PINNED_SETTING,
++            QsTrayChipSpecs.joinSpecs(specs.distinct()),
++        )
++    }
++
++    fun pin(resolver: ContentResolver, spec: String) {
++        val cleaned = QsTrayChipSpecs.clean(spec)
++        val next = getPinned(resolver).toMutableList()
++        if (next.none { QsTrayChipSpecs.matches(it, cleaned) }) {
++            next.add(cleaned)
++            setPinned(resolver, next)
++        }
++    }
++
++    fun unpin(resolver: ContentResolver, spec: String) {
++        val next =
++            getPinned(resolver).filterNot { QsTrayChipSpecs.matches(it, spec) }
++        setPinned(resolver, next)
++    }
++
++    fun togglePin(resolver: ContentResolver, spec: String): Boolean {
++        return if (isPinned(resolver, spec)) {
++            unpin(resolver, spec)
++            false
++        } else {
++            pin(resolver, spec)
++            true
++        }
++    }
++}
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipSpecs.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipSpecs.kt
+new file mode 100644
+index 000000000000..ed38aa15eeaa
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipSpecs.kt
+@@ -0,0 +1,84 @@
++/*
++ * Copyright (C) 2026 Navotpala Tech (Bliss Co-Labs Inc.)
++ *
++ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Navotpala-Commercial
++ */
++
++package com.android.systemui.statusbar.traychips
++
++import android.provider.Settings
++import android.text.TextUtils
++
++/** Parse / normalize QS tile specs for tray pinning. */
++object QsTrayChipSpecs {
++    /** Seed allowlist — expand as tiles prove practical on taskbar / DesktopStatusBar. */
++    val DEFAULT_ALLOWLIST =
++        listOf(
++            "wifi",
++            "internet",
++            "bt",
++            "bluetooth",
++            "dnd",
++            "modes",
++            "airplane",
++            "dark",
++            "rotation",
++            "caffeine",
++        )
++
++    private val ALIASES =
++        mapOf(
++            "wifi" to "internet",
++            "internet" to "wifi",
++            "bt" to "bluetooth",
++            "bluetooth" to "bt",
++            "dnd" to "modes",
++            "modes" to "dnd",
++        )
++
++    fun splitSpecs(raw: String?): List<String> {
++        if (TextUtils.isEmpty(raw)) return emptyList()
++        return raw!!.split(':').map { it.trim() }.filter { it.isNotEmpty() }
++    }
++
++    fun joinSpecs(specs: Collection<String>): String = specs.joinToString(":")
++
++    /** Canonical key for membership tests (first alias family member). */
++    fun canonical(spec: String): String {
++        val cleaned = clean(spec)
++        return when (cleaned) {
++            "wifi", "internet" -> "internet"
++            "bt", "bluetooth" -> "bluetooth"
++            "dnd", "modes" -> "modes"
++            else -> cleaned
++        }
++    }
++
++    fun clean(spec: String): String {
++        // Drop SmartDock-style size suffixes (:1x1 / :2x1) without breaking custom(...).
++        if (spec.startsWith("custom(")) {
++            val end = spec.lastIndexOf(')')
++            return if (end >= 0) spec.substring(0, end + 1) else spec
++        }
++        return spec.substringBefore(':')
++    }
++
++    fun matches(a: String, b: String): Boolean {
++        val ca = clean(a)
++        val cb = clean(b)
++        if (ca == cb) return true
++        return ALIASES[ca] == cb
++    }
++
++    fun isAllowlisted(spec: String, allowlist: Collection<String>): Boolean {
++        return allowlist.any { matches(spec, it) }
++    }
++
++    fun resolveAllowlist(secureValue: String?): List<String> {
++        val fromSecure = splitSpecs(secureValue)
++        return if (fromSecure.isEmpty()) DEFAULT_ALLOWLIST else fromSecure
++    }
++
++    const val PINNED_SETTING = Settings.Secure.TRAY_PINNED_QS_TILES
++    const val ALLOWLIST_SETTING = Settings.Secure.TRAY_QS_PIN_ALLOWLIST
++}
+-- 
+2.53.0
+
