@@ -1,0 +1,146 @@
+From a23394a9a91c864282110949b52c63cc76301ec2 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Tue, 8 Dec 2026 17:10:14 +0100
+Subject: [PATCH] SystemUI: Create pinned QS tray tiles on the main thread.
+
+HotspotTile and other QSTile ctors call Lifecycle.addObserver; doing createTile on SysUiBg crashed SystemUI in a loop when those specs were pinned.
+---
+ .../statusbar/traychips/QsTrayChipBridge.kt   | 59 ++++++++++++-------
+ 1 file changed, 37 insertions(+), 22 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
+index f51e897e84c4..89bac16c4ea1 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
+@@ -23,7 +23,6 @@ import android.provider.Settings
+ import android.util.Log
+ import com.android.systemui.CoreStartable
+ import com.android.systemui.dagger.SysUISingleton
+-import com.android.systemui.dagger.qualifiers.Background
+ import com.android.systemui.dagger.qualifiers.Main
+ import com.android.systemui.plugins.qs.QSTile
+ import com.android.systemui.qs.QSHost
+@@ -34,6 +33,9 @@ import javax.inject.Inject
+ /**
+  * Publishes pinned ∩ allowlisted QS tiles into [TrayChipRegistry] using live in-process
+  * [QSTile] state. Pin UX is available for all tiles; allowlist gates tray publish.
++ *
++ * Tile create/watch/destroy must stay on the main thread — several QSTile constructors call
++ * [androidx.lifecycle.Lifecycle.addObserver].
+  */
+ @SysUISingleton
+ class QsTrayChipBridge
+@@ -44,7 +46,6 @@ constructor(
+     private val qsHost: Lazy<QSHost>,
+     private val clickReceiver: QsTrayChipClickReceiver,
+     @Main private val mainHandler: Handler,
+-    @Background private val bgHandler: Handler,
+ ) : CoreStartable {
+ 
+     private val providerCn = ComponentName(context, QsTrayChipBridge::class.java)
+@@ -57,7 +58,8 @@ constructor(
+     private val settingObserver =
+         object : ContentObserver(mainHandler) {
+             override fun onChange(selfChange: Boolean, uri: Uri?) {
+-                bgHandler.post { reconcile() }
++                // QSTile construction (HotspotTile etc.) requires main-thread Lifecycle observe.
++                mainHandler.post { reconcile() }
+             }
+         }
+ 
+@@ -78,9 +80,10 @@ constructor(
+             false,
+             settingObserver,
+         )
+-        bgHandler.post { reconcile() }
++        mainHandler.post { reconcile() }
+     }
+ 
++    /** Must run on the main thread — many QSTile ctors call Lifecycle.addObserver. */
+     private fun reconcile() {
+         val cr = context.contentResolver
+         val pinned = QsTrayChipPinHelper.getPinned(cr)
+@@ -94,7 +97,8 @@ constructor(
+         lastActive = active
+ 
+         val keep = active.map { QsTrayChipSpecs.clean(it) }.toSet()
+-        val toDrop = tileCallbacks.keys.filter { it !in keep && keep.none { k -> QsTrayChipSpecs.matches(k, it) } }
++        val toDrop =
++            tileCallbacks.keys.filter { it !in keep && keep.none { k -> QsTrayChipSpecs.matches(k, it) } }
+         for (spec in toDrop) {
+             unwatch(spec)
+         }
+@@ -104,26 +108,38 @@ constructor(
+             val watch = tileCallbacks[cleaned] ?: watch(cleaned) ?: continue
+             watch.lastChip?.let { chips.add(it) }
+         }
+-        mainHandler.post {
+-            registry.setProviderChips(providerCn, chips)
+-            Log.i(TAG, "publish active=$active chips=${chips.size}")
+-        }
++        registry.setProviderChips(providerCn, chips)
++        Log.i(TAG, "publish active=$active chips=${chips.size}")
+     }
+ 
+     private fun watch(spec: String): TileWatch? {
+-        val tile = qsHost.get().createTile(spec)
++        val tile =
++            try {
++                qsHost.get().createTile(spec)
++            } catch (t: Throwable) {
++                Log.w(TAG, "createTile crashed: $spec", t)
++                return null
++            }
+         if (tile == null) {
+             Log.w(TAG, "createTile failed: $spec")
+             return null
+         }
+-        tile.setTileSpec(spec)
+-        val watch = TileWatch(spec, tile)
+-        tile.addCallback(watch)
+-        // Keep tile listening so state/icon stay fresh while pinned.
+-        tile.setListening(this, true)
+-        tile.refreshState()
+-        tileCallbacks[spec] = watch
+-        return watch
++        return try {
++            tile.setTileSpec(spec)
++            val watch = TileWatch(spec, tile)
++            tile.addCallback(watch)
++            // Keep tile listening so state/icon stay fresh while pinned.
++            tile.setListening(this, true)
++            tile.refreshState()
++            tileCallbacks[spec] = watch
++            watch
++        } catch (t: Throwable) {
++            Log.w(TAG, "watch failed: $spec", t)
++            try {
++                tile.destroy()
++            } catch (_: Throwable) {}
++            null
++        }
+     }
+ 
+     private fun unwatch(spec: String) {
+@@ -158,15 +174,14 @@ constructor(
+             lastLabel = state.label
+             val chip = stateToChip(spec, state) ?: return
+             lastChip = chip
+-            bgHandler.post { reconcilePublishFromWatches() }
++            // Callbacks can arrive off-main; publish back on main with the rest of tile ops.
++            mainHandler.post { reconcilePublishFromWatches() }
+         }
+     }
+ 
+     private fun reconcilePublishFromWatches() {
+         val chips = tileCallbacks.values.mapNotNull { it.lastChip }
+-        mainHandler.post {
+-            registry.setProviderChips(providerCn, chips)
+-        }
++        registry.setProviderChips(providerCn, chips)
+     }
+ 
+     private fun stateToChip(spec: String, state: QSTile.State): TrayChip? {
+-- 
+2.53.0
+
