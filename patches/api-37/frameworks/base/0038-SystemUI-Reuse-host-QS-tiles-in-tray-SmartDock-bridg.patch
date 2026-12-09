@@ -1,0 +1,248 @@
+From 81ed1af5fc4d18af6c09865c535e4302a9881b60 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Wed, 9 Dec 2026 15:36:11 +0100
+Subject: [PATCH] SystemUI: Reuse host QS tiles in tray/SmartDock bridges.
+
+Orphan createTile CustomTiles overwrite TileServices bindings and break
+TYPE_QS_DIALOG tokens (Bass-Audio Mixer BadToken crash). Borrow the live
+host tile when present and only destroy tiles we created.
+---
+ .../statusbar/traychips/QsTrayChipBridge.kt   | 69 +++++++++++-----
+ .../statusbar/traychips/SmartDockQsBridge.kt  | 78 ++++++++++++++-----
+ 2 files changed, 110 insertions(+), 37 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
+index 073feec72985..55f7c4e7cde2 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/QsTrayChipBridge.kt
+@@ -122,20 +122,13 @@ constructor(
+     }
+ 
+     private fun watch(spec: String): TileWatch? {
+-        val tile =
+-            try {
+-                qsHost.get().createTile(spec)
+-            } catch (t: Throwable) {
+-                Log.w(TAG, "createTile crashed: $spec", t)
+-                return null
+-            }
+-        if (tile == null) {
+-            Log.w(TAG, "createTile failed: $spec")
+-            return null
+-        }
++        val obtained = obtainTile(spec) ?: return null
++        val (tile, owned) = obtained
+         return try {
+-            tile.setTileSpec(spec)
+-            val watch = TileWatch(spec, tile)
++            if (owned) {
++                tile.setTileSpec(spec)
++            }
++            val watch = TileWatch(spec, tile, owned)
+             tile.addCallback(watch)
+             // Keep tile listening so state/icon stay fresh while pinned.
+             tile.setListening(this, true)
+@@ -144,9 +137,11 @@ constructor(
+             watch
+         } catch (t: Throwable) {
+             Log.w(TAG, "watch failed: $spec", t)
+-            try {
+-                tile.destroy()
+-            } catch (_: Throwable) {}
++            if (owned) {
++                try {
++                    tile.destroy()
++                } catch (_: Throwable) {}
++            }
+             null
+         }
+     }
+@@ -156,12 +151,45 @@ constructor(
+         try {
+             watch.tile.removeCallback(watch)
+             watch.tile.setListening(this, false)
+-            watch.tile.destroy()
++            // Never destroy host-owned tiles — orphan CustomTiles steal TileServices bindings
++            // and break TYPE_QS_DIALOG tokens for apps like Bass-Audio Mixer.
++            if (watch.owned) {
++                watch.tile.destroy()
++            }
+         } catch (t: Throwable) {
+             Log.w(TAG, "unwatch $spec", t)
+         }
+     }
+ 
++    /** Host pipeline tile if already present; otherwise a new createTile we must destroy. */
++    private fun obtainTile(spec: String): Pair<QSTile, Boolean>? {
++        val hostTile =
++            try {
++                qsHost.get().tiles.firstOrNull { tile ->
++                    val tileSpec = tile.tileSpec ?: return@firstOrNull false
++                    QsTrayChipSpecs.matches(tileSpec, spec)
++                }
++            } catch (t: Throwable) {
++                Log.w(TAG, "getTiles failed", t)
++                null
++            }
++        if (hostTile != null) {
++            return hostTile to false
++        }
++        return try {
++            val created = qsHost.get().createTile(spec)
++            if (created == null) {
++                Log.w(TAG, "createTile failed: $spec")
++                null
++            } else {
++                created to true
++            }
++        } catch (t: Throwable) {
++            Log.w(TAG, "createTile crashed: $spec", t)
++            null
++        }
++    }
++
+     /**
+      * Invoke click on the live pinned tile (not a fresh [QSHost.createTile] orphan). Must be
+      * safe to call from a BroadcastReceiver on the main thread.
+@@ -204,7 +232,12 @@ constructor(
+         }
+     }
+ 
+-    private inner class TileWatch(val spec: String, val tile: QSTile) : QSTile.Callback {
++    private inner class TileWatch(
++        val spec: String,
++        val tile: QSTile,
++        /** True when this bridge created the tile and must destroy it on unwatch. */
++        val owned: Boolean,
++    ) : QSTile.Callback {
+         @Volatile var lastChip: TrayChip? = null
+         @Volatile var lastLabel: CharSequence? = null
+         @Volatile var lastActive: Boolean = true
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/SmartDockQsBridge.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/SmartDockQsBridge.kt
+index ea6e0acaca56..b11b024a9f54 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/SmartDockQsBridge.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/SmartDockQsBridge.kt
+@@ -104,20 +104,13 @@ constructor(
+     }
+ 
+     private fun watch(spec: String): TileWatch? {
+-        val tile =
+-            try {
+-                qsHost.get().createTile(spec)
+-            } catch (t: Throwable) {
+-                Log.w(TAG, "createTile crashed: $spec", t)
+-                return null
+-            }
+-        if (tile == null) {
+-            Log.w(TAG, "createTile failed: $spec")
+-            return null
+-        }
++        val obtained = obtainTile(spec) ?: return null
++        val (tile, owned) = obtained
+         return try {
+-            tile.setTileSpec(spec)
+-            val watch = TileWatch(spec, tile)
++            if (owned) {
++                tile.setTileSpec(spec)
++            }
++            val watch = TileWatch(spec, tile, owned)
+             tile.addCallback(watch)
+             tile.setListening(this, true)
+             tile.refreshState()
+@@ -125,9 +118,11 @@ constructor(
+             watch
+         } catch (t: Throwable) {
+             Log.w(TAG, "watch failed: $spec", t)
+-            try {
+-                tile.destroy()
+-            } catch (_: Throwable) {}
++            if (owned) {
++                try {
++                    tile.destroy()
++                } catch (_: Throwable) {}
++            }
+             null
+         }
+     }
+@@ -137,7 +132,11 @@ constructor(
+         try {
+             watch.tile.removeCallback(watch)
+             watch.tile.setListening(this, false)
+-            watch.tile.destroy()
++            // Never destroy host-owned tiles — orphan CustomTiles steal TileServices bindings
++            // and break TYPE_QS_DIALOG tokens (Bass-Audio Mixer crash).
++            if (watch.owned) {
++                watch.tile.destroy()
++            }
+         } catch (t: Throwable) {
+             Log.w(TAG, "unwatch $spec", t)
+         }
+@@ -160,7 +159,12 @@ constructor(
+             runClick(watch.tile)
+             return
+         }
+-        // Ephemeral tile for clicks outside the watch set (e.g. long-press before show settles).
++        // Prefer the live host tile; only create an ephemeral orphan as last resort.
++        val hostTile = findHostTile(cleaned)
++        if (hostTile != null) {
++            runClick(hostTile)
++            return
++        }
+         val tile =
+             try {
+                 qsHost.get().createTile(cleaned)
+@@ -187,6 +191,37 @@ constructor(
+         }
+     }
+ 
++    /** Host pipeline tile if already present; otherwise a new createTile we must destroy. */
++    private fun obtainTile(spec: String): Pair<QSTile, Boolean>? {
++        findHostTile(spec)?.let {
++            return it to false
++        }
++        return try {
++            val created = qsHost.get().createTile(spec)
++            if (created == null) {
++                Log.w(TAG, "createTile failed: $spec")
++                null
++            } else {
++                created to true
++            }
++        } catch (t: Throwable) {
++            Log.w(TAG, "createTile crashed: $spec", t)
++            null
++        }
++    }
++
++    private fun findHostTile(spec: String): QSTile? {
++        return try {
++            qsHost.get().tiles.firstOrNull { tile ->
++                val tileSpec = tile.tileSpec ?: return@firstOrNull false
++                QsTrayChipSpecs.matches(tileSpec, spec)
++            }
++        } catch (t: Throwable) {
++            Log.w(TAG, "getTiles failed", t)
++            null
++        }
++    }
++
+     private fun schedulePublish() {
+         mainHandler.removeCallbacks(publish)
+         mainHandler.postDelayed(publish, PUBLISH_DELAY_MS)
+@@ -233,7 +268,12 @@ constructor(
+         }
+     }
+ 
+-    private inner class TileWatch(val spec: String, val tile: QSTile) : QSTile.Callback {
++    private inner class TileWatch(
++        val spec: String,
++        val tile: QSTile,
++        /** True when this bridge created the tile and must destroy it on unwatch. */
++        val owned: Boolean,
++    ) : QSTile.Callback {
+         @Volatile var label: CharSequence? = null
+         @Volatile var secondaryLabel: CharSequence? = null
+         @Volatile var tileState: Int = Tile.STATE_INACTIVE
+-- 
+2.53.0
+
