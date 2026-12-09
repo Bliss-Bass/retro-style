@@ -1,0 +1,40 @@
+From b93c5b26c104947f017a8c155fc07e09a352b034 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Wed, 9 Dec 2026 15:18:18 +0100
+Subject: [PATCH] SystemUI: Let Caffeine long-click open the tray pin menu.
+
+CaffeineTile overrode handleLongClick to jump to infinite duration, so
+Pin/Unpin never appeared; infinite remains available via click cycling.
+---
+ .../android/systemui/qs/tiles/CaffeineTile.java   | 15 ++-------------
+ 1 file changed, 2 insertions(+), 13 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/tiles/CaffeineTile.java b/packages/SystemUI/src/com/android/systemui/qs/tiles/CaffeineTile.java
+index 6693890910f5..b318718d42a1 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/tiles/CaffeineTile.java
++++ b/packages/SystemUI/src/com/android/systemui/qs/tiles/CaffeineTile.java
+@@ -146,19 +146,8 @@ public class CaffeineTile extends QSTileImpl<BooleanState> {
+         refreshState();
+     }
+ 
+-    @Override
+-    protected void handleLongClick(@Nullable Expandable expandable) {
+-        if (mWakeLock.isHeld()) {
+-            if (mDuration == INFINITE_DURATION_INDEX) {
+-                return;
+-            }
+-        } else {
+-            mWakeLock.acquire();
+-        }
+-        mDuration = INFINITE_DURATION_INDEX;
+-        startCountDown(DURATIONS[INFINITE_DURATION_INDEX]);
+-        refreshState();
+-    }
++    // Long-click uses QSTileImpl's Pin/Unpin tray menu. Infinite caffeine is still
++    // reachable by cycling durations with rapid clicks (DURATIONS includes -1).
+ 
+     @Override
+     public Intent getLongClickIntent() {
+-- 
+2.53.0
+
