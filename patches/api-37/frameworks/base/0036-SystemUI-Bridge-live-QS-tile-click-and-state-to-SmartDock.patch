@@ -1,0 +1,373 @@
+From 5d4d67f3854fbbfd340457200cd50d76aeca2584 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Wed, 9 Dec 2026 11:31:39 +0100
+Subject: [PATCH] SystemUI: Bridge live QS tile click and state to SmartDock.
+
+Replace the dock's fragile StatusBar reflection path with a privileged
+WATCH/CLICK/STATES broadcast contract backed by in-process QSTile.
+---
+ .../systemui/shared/recents/QsTileBridge.java |  54 ++++
+ .../phone/dagger/StatusBarPhoneModule.kt      |   6 +
+ .../statusbar/traychips/SmartDockQsBridge.kt  | 265 ++++++++++++++++++
+ 3 files changed, 325 insertions(+)
+ create mode 100644 packages/SystemUI/shared/src/com/android/systemui/shared/recents/QsTileBridge.java
+ create mode 100644 packages/SystemUI/src/com/android/systemui/statusbar/traychips/SmartDockQsBridge.kt
+
+diff --git a/packages/SystemUI/shared/src/com/android/systemui/shared/recents/QsTileBridge.java b/packages/SystemUI/shared/src/com/android/systemui/shared/recents/QsTileBridge.java
+new file mode 100644
+index 000000000000..324c0883482a
+--- /dev/null
++++ b/packages/SystemUI/shared/src/com/android/systemui/shared/recents/QsTileBridge.java
+@@ -0,0 +1,54 @@
++/*
++ * Copyright (C) 2026 Navotpala Tech (Bliss Co-Labs Inc.)
++ *
++ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Navotpala-Commercial
++ * Part of retro-style (vendor/retro-style). Licensed under the GNU Affero General Public
++ * License v3.0, or under a commercial license from Navotpala Tech (info@navotpala.tech).
++ * See LICENSE and LICENSE_COMMERCIAL in vendor/retro-style.
++ */
++
++package com.android.systemui.shared.recents;
++
++/**
++ * Privileged broadcast contract between SystemUI and SmartDock for live QS tile click + state
++ * (Phase 5b). Requires {@code android.permission.STATUS_BAR}.
++ */
++public final class QsTileBridge {
++    /** SmartDock → SystemUI: watch these specs (empty array clears watches). */
++    public static final String ACTION_QS_TILE_WATCH =
++            "com.android.systemui.action.QS_TILE_WATCH";
++    /** SmartDock → SystemUI: click a tile by spec via live {@code QSTile}. */
++    public static final String ACTION_QS_TILE_CLICK =
++            "com.android.systemui.action.QS_TILE_CLICK";
++    /**
++     * SystemUI → SmartDock: parallel state snapshot for watched tiles. Extra
++     * {@link #EXTRA_STATES} holds the bundle.
++     */
++    public static final String ACTION_QS_TILE_STATES =
++            "com.android.systemui.action.QS_TILE_STATES";
++
++    /** {@link String} tile spec on {@link #ACTION_QS_TILE_CLICK}. */
++    public static final String EXTRA_SPEC = "spec";
++    /** {@link String[]} specs on {@link #ACTION_QS_TILE_WATCH}. */
++    public static final String EXTRA_SPECS = "specs";
++    /** {@link android.os.Bundle} on {@link #ACTION_QS_TILE_STATES}. */
++    public static final String EXTRA_STATES = "states";
++
++    /** {@code String[]} cleaned host specs. */
++    public static final String KEY_SPECS = "specs";
++    /** {@code CharSequence[]} labels. */
++    public static final String KEY_LABELS = "labels";
++    /** {@code int[]} {@link android.service.quicksettings.Tile} state values. */
++    public static final String KEY_STATES = "tile_states";
++    /** {@code boolean[]} active flags ({@code STATE_ACTIVE}). */
++    public static final String KEY_ACTIVES = "actives";
++    /**
++     * {@code CharSequence[]} secondary labels (may be empty). Optional for VALUE-style UI.
++     */
++    public static final String KEY_SECONDARY_LABELS = "secondary_labels";
++
++    /** Max concurrent watches to avoid QSTile leaks. */
++    public static final int MAX_WATCHED_SPECS = 24;
++
++    private QsTileBridge() {}
++}
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/dagger/StatusBarPhoneModule.kt b/packages/SystemUI/src/com/android/systemui/statusbar/phone/dagger/StatusBarPhoneModule.kt
+index f08e1d99cd70..d09f05853f56 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/dagger/StatusBarPhoneModule.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/dagger/StatusBarPhoneModule.kt
+@@ -42,6 +42,7 @@ import com.android.systemui.statusbar.phone.CentralSurfacesCommandQueueCallbacks
+ import com.android.systemui.statusbar.phone.MultiDisplayAutoHideControllerStore
+ import com.android.systemui.statusbar.phone.ui.LauncherStatusIconsForwarder
+ import com.android.systemui.statusbar.traychips.LauncherTrayChipsForwarder
++import com.android.systemui.statusbar.traychips.SmartDockQsBridge
+ import com.android.systemui.statusbar.traychips.SmartDockTrayChipsForwarder
+ import com.android.systemui.statusbar.traychips.QsTrayChipBridge
+ import com.android.systemui.statusbar.traychips.TrayChipCoordinator
+@@ -146,6 +147,11 @@ interface StatusBarPhoneModule {
+     @ClassKey(QsTrayChipBridge::class)
+     fun qsTrayChipBridge(impl: QsTrayChipBridge): CoreStartable
+ 
++    @Binds
++    @IntoMap
++    @ClassKey(SmartDockQsBridge::class)
++    fun smartDockQsBridge(impl: SmartDockQsBridge): CoreStartable
++
+     companion object {
+ 
+         // Dagger doesn't support providing AssistedInject types, without a qualifier. Using the
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/SmartDockQsBridge.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/SmartDockQsBridge.kt
+new file mode 100644
+index 000000000000..ea6e0acaca56
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/SmartDockQsBridge.kt
+@@ -0,0 +1,265 @@
++/*
++ * Copyright (C) 2026 Navotpala Tech (Bliss Co-Labs Inc.)
++ *
++ * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Navotpala-Commercial
++ * Part of retro-style (vendor/retro-style). Licensed under the GNU Affero General Public
++ * License v3.0, or under a commercial license from Navotpala Tech (info@navotpala.tech).
++ * See LICENSE and LICENSE_COMMERCIAL in vendor/retro-style.
++ */
++
++package com.android.systemui.statusbar.traychips
++
++import android.Manifest
++import android.content.BroadcastReceiver
++import android.content.Context
++import android.content.Intent
++import android.content.IntentFilter
++import android.os.Bundle
++import android.os.Handler
++import android.os.UserHandle
++import android.service.quicksettings.Tile
++import android.util.Log
++import com.android.systemui.CoreStartable
++import com.android.systemui.broadcast.BroadcastDispatcher
++import com.android.systemui.dagger.SysUISingleton
++import com.android.systemui.dagger.qualifiers.Main
++import com.android.systemui.plugins.qs.QSTile
++import com.android.systemui.qs.QSHost
++import com.android.systemui.shared.recents.QsTileBridge
++import dagger.Lazy
++import java.io.PrintWriter
++import javax.inject.Inject
++
++/**
++ * Live QSTile bridge for SmartDock's custom QS drawer: watch configured specs, fan out state, and
++ * click without IStatusBarService reflection / shell.
++ */
++@SysUISingleton
++class SmartDockQsBridge
++@Inject
++constructor(
++    private val context: Context,
++    private val qsHost: Lazy<QSHost>,
++    private val broadcastDispatcher: BroadcastDispatcher,
++    @Main private val mainHandler: Handler,
++) : CoreStartable {
++
++    private val watches = linkedMapOf<String, TileWatch>()
++    private val publish = Runnable { publishStates() }
++
++    private val commandReceiver =
++        object : BroadcastReceiver() {
++            override fun onReceive(context: Context, intent: Intent?) {
++                when (intent?.action) {
++                    QsTileBridge.ACTION_QS_TILE_WATCH -> {
++                        val specs = intent.getStringArrayExtra(QsTileBridge.EXTRA_SPECS)
++                        mainHandler.post { setWatchedSpecs(specs?.toList().orEmpty()) }
++                    }
++                    QsTileBridge.ACTION_QS_TILE_CLICK -> {
++                        val spec = intent.getStringExtra(QsTileBridge.EXTRA_SPEC) ?: return
++                        mainHandler.post { clickSpec(spec) }
++                    }
++                }
++            }
++        }
++
++    override fun start() {
++        val filter =
++            IntentFilter().apply {
++                addAction(QsTileBridge.ACTION_QS_TILE_WATCH)
++                addAction(QsTileBridge.ACTION_QS_TILE_CLICK)
++            }
++        broadcastDispatcher.registerReceiver(
++            commandReceiver,
++            filter,
++            executor = null,
++            user = UserHandle.ALL,
++        )
++        Log.i(TAG, "started")
++    }
++
++    /** Must run on main — QSTile Lifecycle observers. */
++    private fun setWatchedSpecs(rawSpecs: List<String>) {
++        val desired =
++            rawSpecs
++                .map { toHostSpec(it) }
++                .filter { it.isNotEmpty() }
++                .distinctBy { QsTrayChipSpecs.canonical(it) }
++                .take(QsTileBridge.MAX_WATCHED_SPECS)
++        val desiredKeys = desired.map { QsTrayChipSpecs.clean(it) }.toSet()
++        val toDrop =
++            watches.keys.filter { key ->
++                key !in desiredKeys && desiredKeys.none { QsTrayChipSpecs.matches(it, key) }
++            }
++        for (key in toDrop) {
++            unwatch(key)
++        }
++        for (spec in desired) {
++            val cleaned = QsTrayChipSpecs.clean(spec)
++            if (watches.keys.any { QsTrayChipSpecs.matches(it, cleaned) }) continue
++            watch(cleaned)
++        }
++        schedulePublish()
++        Log.i(TAG, "watch size=${watches.size} specs=${watches.keys}")
++    }
++
++    private fun watch(spec: String): TileWatch? {
++        val tile =
++            try {
++                qsHost.get().createTile(spec)
++            } catch (t: Throwable) {
++                Log.w(TAG, "createTile crashed: $spec", t)
++                return null
++            }
++        if (tile == null) {
++            Log.w(TAG, "createTile failed: $spec")
++            return null
++        }
++        return try {
++            tile.setTileSpec(spec)
++            val watch = TileWatch(spec, tile)
++            tile.addCallback(watch)
++            tile.setListening(this, true)
++            tile.refreshState()
++            watches[spec] = watch
++            watch
++        } catch (t: Throwable) {
++            Log.w(TAG, "watch failed: $spec", t)
++            try {
++                tile.destroy()
++            } catch (_: Throwable) {}
++            null
++        }
++    }
++
++    private fun unwatch(spec: String) {
++        val watch = watches.remove(spec) ?: return
++        try {
++            watch.tile.removeCallback(watch)
++            watch.tile.setListening(this, false)
++            watch.tile.destroy()
++        } catch (t: Throwable) {
++            Log.w(TAG, "unwatch $spec", t)
++        }
++    }
++
++    private fun clickSpec(rawSpec: String) {
++        val hostSpec = toHostSpec(rawSpec)
++        val cleaned = QsTrayChipSpecs.clean(hostSpec)
++        fun runClick(tile: QSTile) {
++            try {
++                tile.click(/* expandable= */ null)
++            } catch (t: Throwable) {
++                Log.w(TAG, "click failed: $cleaned", t)
++            }
++        }
++        val watch =
++            watches[cleaned]
++                ?: watches.entries.firstOrNull { QsTrayChipSpecs.matches(it.key, cleaned) }?.value
++        if (watch != null) {
++            runClick(watch.tile)
++            return
++        }
++        // Ephemeral tile for clicks outside the watch set (e.g. long-press before show settles).
++        val tile =
++            try {
++                qsHost.get().createTile(cleaned)
++            } catch (t: Throwable) {
++                Log.w(TAG, "ephemeral createTile crashed: $cleaned", t)
++                return
++            }
++        if (tile == null) {
++            Log.w(TAG, "ephemeral createTile failed: $cleaned")
++            return
++        }
++        try {
++            tile.setTileSpec(cleaned)
++            tile.setListening(this, true)
++            tile.refreshState()
++            runClick(tile)
++        } catch (t: Throwable) {
++            Log.w(TAG, "ephemeral click failed: $cleaned", t)
++        } finally {
++            try {
++                tile.setListening(this, false)
++                tile.destroy()
++            } catch (_: Throwable) {}
++        }
++    }
++
++    private fun schedulePublish() {
++        mainHandler.removeCallbacks(publish)
++        mainHandler.postDelayed(publish, PUBLISH_DELAY_MS)
++    }
++
++    private fun publishStates() {
++        val specs = ArrayList<String>(watches.size)
++        val labels = ArrayList<CharSequence>(watches.size)
++        val secondary = ArrayList<CharSequence>(watches.size)
++        val states = IntArray(watches.size)
++        val actives = BooleanArray(watches.size)
++        var i = 0
++        for ((spec, watch) in watches) {
++            specs.add(spec)
++            labels.add(watch.label ?: "")
++            secondary.add(watch.secondaryLabel ?: "")
++            states[i] = watch.tileState
++            actives[i] = watch.active
++            i++
++        }
++        val bundle =
++            Bundle().apply {
++                putStringArray(QsTileBridge.KEY_SPECS, specs.toTypedArray())
++                putCharSequenceArray(QsTileBridge.KEY_LABELS, labels.toTypedArray())
++                putCharSequenceArray(QsTileBridge.KEY_SECONDARY_LABELS, secondary.toTypedArray())
++                putIntArray(QsTileBridge.KEY_STATES, states)
++                putBooleanArray(QsTileBridge.KEY_ACTIVES, actives)
++            }
++        val intent =
++            Intent(QsTileBridge.ACTION_QS_TILE_STATES).apply {
++                putExtra(QsTileBridge.EXTRA_STATES, bundle)
++                setPackage(SMARTDOCK_PACKAGE)
++            }
++        context.sendBroadcastAsUser(intent, UserHandle.ALL, Manifest.permission.STATUS_BAR)
++    }
++
++    override fun dump(pw: PrintWriter, args: Array<out String>) {
++        pw.println("SmartDockQsBridge:")
++        pw.println("  watching=${watches.keys}")
++        for ((spec, watch) in watches) {
++            pw.println(
++                "  tile[$spec] label=${watch.label} state=${watch.tileState} active=${watch.active}"
++            )
++        }
++    }
++
++    private inner class TileWatch(val spec: String, val tile: QSTile) : QSTile.Callback {
++        @Volatile var label: CharSequence? = null
++        @Volatile var secondaryLabel: CharSequence? = null
++        @Volatile var tileState: Int = Tile.STATE_INACTIVE
++        @Volatile var active: Boolean = false
++
++        override fun onStateChanged(state: QSTile.State) {
++            label = state.label
++            secondaryLabel = state.secondaryLabel
++            tileState = state.state
++            active = state.state == Tile.STATE_ACTIVE
++            mainHandler.post { schedulePublish() }
++        }
++    }
++
++    private companion object {
++        const val TAG = "SmartDockQsBridge"
++        const val SMARTDOCK_PACKAGE = "cu.axel.smartdock"
++        const val PUBLISH_DELAY_MS = 100L
++
++        /** QSHost expects custom tiles as custom(pkg/.Cls). */
++        fun toHostSpec(raw: String): String {
++            val cleaned = QsTrayChipSpecs.clean(raw)
++            if (cleaned.isEmpty()) return cleaned
++            if (cleaned.startsWith("custom(")) return cleaned
++            if (cleaned.contains('/')) return "custom($cleaned)"
++            return cleaned
++        }
++    }
++}
+-- 
+2.53.0
+
