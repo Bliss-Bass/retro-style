@@ -1,0 +1,75 @@
+From fc2f99400af64f34c8f31357a9ba940c6b4e0bb6 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Wed, 9 Dec 2026 16:22:54 +0100
+Subject: [PATCH] SystemUI: Seed default TrayChip providers when Secure setting
+ unset.
+
+Product overlays can supply config_defaultEnabledTrayChipProviders so Class B
+chips ship granted on first boot without overriding user toggles.
+---
+ packages/SystemUI/res/values/config.xml       |  7 ++++++
+ .../traychips/TrayChipCoordinator.kt          | 25 ++++++++++++++++++-
+ 2 files changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/packages/SystemUI/res/values/config.xml b/packages/SystemUI/res/values/config.xml
+index 140bb805af52..78dfe529657e 100644
+--- a/packages/SystemUI/res/values/config.xml
++++ b/packages/SystemUI/res/values/config.xml
+@@ -1255,4 +1255,11 @@
+     Indicates whether to use the Alerts channel for storage notifications.
+     -->
+     <bool name="config_storageNotificationsUseAlertsChannel">false</bool>
++
++    <!--
++    Colon-separated ComponentName list written once into
++    Settings.Secure.enabled_tray_chip_providers when that setting is unset.
++    Empty by default; product overlays (e.g. vendor/bass-tray-chip) supply Class B providers.
++    -->
++    <string name="config_defaultEnabledTrayChipProviders" translatable="false"></string>
+ </resources>
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipCoordinator.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipCoordinator.kt
+index f4971a85264b..343348a7396c 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipCoordinator.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipCoordinator.kt
+@@ -27,6 +27,7 @@ import com.android.systemui.CoreStartable
+ import com.android.systemui.dagger.SysUISingleton
+ import com.android.systemui.dagger.qualifiers.Background
+ import com.android.systemui.dagger.qualifiers.Main
++import com.android.systemui.res.R
+ import javax.inject.Inject
+ 
+ /**
+@@ -58,7 +59,29 @@ constructor(
+             false,
+             settingObserver,
+         )
+-        bgHandler.post { reconcile() }
++        bgHandler.post {
++            seedDefaultProvidersIfNeeded()
++            reconcile()
++        }
++    }
++
++    /**
++     * When [Settings.Secure.ENABLED_TRAY_CHIP_PROVIDERS] has never been written, seed it from
++     * [R.string.config_defaultEnabledTrayChipProviders]. An empty string (user cleared all) is
++     * left alone; only a missing (`null`) value is replaced.
++     */
++    private fun seedDefaultProvidersIfNeeded() {
++        val cr = context.contentResolver
++        if (Settings.Secure.getString(cr, Settings.Secure.ENABLED_TRAY_CHIP_PROVIDERS) != null) {
++            return
++        }
++        val defaults =
++            context.resources.getString(R.string.config_defaultEnabledTrayChipProviders).trim()
++        if (defaults.isEmpty()) {
++            return
++        }
++        Settings.Secure.putString(cr, Settings.Secure.ENABLED_TRAY_CHIP_PROVIDERS, defaults)
++        Log.i(TAG, "Seeded default TrayChip providers")
+     }
+ 
+     private fun reconcile() {
+-- 
+2.53.0
+
