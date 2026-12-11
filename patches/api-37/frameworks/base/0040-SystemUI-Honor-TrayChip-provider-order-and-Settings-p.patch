@@ -1,0 +1,189 @@
+From 3dce903438918ef271d2cfa7e03401441a5ca7b7 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Fri, 11 Dec 2026 09:02:49 +0100
+Subject: [PATCH] SystemUI: Honor TrayChip provider order and fan chips to
+ Settings preview.
+
+Preserve Secure grant-list order in the registry, keep ServiceListing
+insertion order, and broadcast live glyphs to Settings for reorder UI.
+---
+ .../android/bass/tray/TrayChipManager.java    | 13 +++++++++++-
+ .../applications/ServiceListing.java          |  5 +++--
+ .../traychips/SmartDockTrayChipsForwarder.kt  | 21 ++++++++++++-------
+ .../traychips/TrayChipCoordinator.kt          |  7 ++++---
+ .../statusbar/traychips/TrayChipRegistry.kt   | 21 +++++++++++++++++--
+ 5 files changed, 51 insertions(+), 16 deletions(-)
+
+diff --git a/core/java/android/bass/tray/TrayChipManager.java b/core/java/android/bass/tray/TrayChipManager.java
+index 34a7f3c669ab..b3f0e9adf847 100644
+--- a/core/java/android/bass/tray/TrayChipManager.java
++++ b/core/java/android/bass/tray/TrayChipManager.java
+@@ -102,6 +102,7 @@ public final class TrayChipManager {
+ 
+     /**
+      * Enables or disables {@code provider} in {@link Settings.Secure#ENABLED_TRAY_CHIP_PROVIDERS}.
++     * Newly enabled providers are appended (end of tray order).
+      */
+     @RequiresPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS)
+     @SuppressLint("UnflaggedApi")
+@@ -120,8 +121,18 @@ public final class TrayChipManager {
+         if (!changed) {
+             return;
+         }
++        setEnabledProviders(resolver, list);
++    }
++
++    /**
++     * Replaces the enabled provider list. Order is tray left-to-right order for Class B providers.
++     */
++    @RequiresPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS)
++    @SuppressLint("UnflaggedApi")
++    public static void setEnabledProviders(@NonNull ContentResolver resolver,
++            @NonNull List<ComponentName> providers) {
+         Settings.Secure.putString(resolver, Settings.Secure.ENABLED_TRAY_CHIP_PROVIDERS,
+-                flatten(list));
++                flatten(providers));
+     }
+ 
+     @Nullable
+diff --git a/packages/SettingsLib/src/com/android/settingslib/applications/ServiceListing.java b/packages/SettingsLib/src/com/android/settingslib/applications/ServiceListing.java
+index b9a8682f1d0b..13897a4b5ace 100644
+--- a/packages/SettingsLib/src/com/android/settingslib/applications/ServiceListing.java
++++ b/packages/SettingsLib/src/com/android/settingslib/applications/ServiceListing.java
+@@ -33,7 +33,7 @@ import android.provider.Settings;
+ import android.util.Slog;
+ 
+ import java.util.ArrayList;
+-import java.util.HashSet;
++import java.util.LinkedHashSet;
+ import java.util.List;
+ import java.util.function.Predicate;
+ 
+@@ -49,7 +49,8 @@ public class ServiceListing {
+     private final String mPermission;
+     private final String mNoun;
+     private final boolean mAddDeviceLockedFlags;
+-    private final HashSet<ComponentName> mEnabledServices = new HashSet<>();
++    /** Insertion order is preserved so Secure colon-lists (e.g. TrayChips) keep tray order. */
++    private final LinkedHashSet<ComponentName> mEnabledServices = new LinkedHashSet<>();
+     private final List<Callback> mCallbacks = new ArrayList<>();
+     private final Predicate mValidator;
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/SmartDockTrayChipsForwarder.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/SmartDockTrayChipsForwarder.kt
+index b19d2e37ae56..23df774f9875 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/SmartDockTrayChipsForwarder.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/SmartDockTrayChipsForwarder.kt
+@@ -78,33 +78,38 @@ constructor(
+     private fun sendChips(chips: List<PublishedTrayChip>) {
+         val forDock =
+             if (TrayChipBottomChrome.isSmartDockTrayHostEnabled(context)) chips else emptyList()
++        broadcastChips(forDock, packageName = "cu.axel.smartdock")
++        // Settings reorder UI: always the full registry snapshot (live glyphs + text).
++        broadcastChips(chips, packageName = "com.android.settings")
++    }
++
++    private fun broadcastChips(chips: List<PublishedTrayChip>, packageName: String) {
+         // Non-null CharSequence[] — nullable typed arrays drop KEY_TEXTS on the binder path.
+-        val texts = Array<CharSequence>(forDock.size) { i -> forDock[i].text ?: "" }
++        val texts = Array<CharSequence>(chips.size) { i -> chips[i].text ?: "" }
+         val descriptions =
+-            Array<CharSequence>(forDock.size) { i -> forDock[i].contentDescription ?: "" }
++            Array<CharSequence>(chips.size) { i -> chips[i].contentDescription ?: "" }
+         val bundle =
+             android.os.Bundle().apply {
+-                putStringArray(TrayChipsBundle.KEY_IDS, forDock.map { it.stableId }.toTypedArray())
++                putStringArray(TrayChipsBundle.KEY_IDS, chips.map { it.stableId }.toTypedArray())
+                 putParcelableArray(
+                     TrayChipsBundle.KEY_ICONS,
+-                    forDock.map { it.icon }.toTypedArray(),
++                    chips.map { it.icon }.toTypedArray(),
+                 )
+                 putCharSequenceArray(TrayChipsBundle.KEY_TEXTS, texts)
+                 putCharSequenceArray(TrayChipsBundle.KEY_DESCRIPTIONS, descriptions)
+                 putParcelableArray(
+                     TrayChipsBundle.KEY_CLICK_INTENTS,
+-                    forDock.map { it.clickIntent }.toTypedArray(),
++                    chips.map { it.clickIntent }.toTypedArray(),
+                 )
+                 putBooleanArray(
+                     TrayChipsBundle.KEY_ACTIVES,
+-                    forDock.map { it.active }.toBooleanArray(),
++                    chips.map { it.active }.toBooleanArray(),
+                 )
+             }
+         val intent =
+             Intent(TrayChipsBundle.ACTION_TRAY_CHIPS_CHANGED).apply {
+                 putExtra(TrayChipsBundle.EXTRA_CHIPS, bundle)
+-                // Prefer SmartDock; keep explicit so other apps with STATUS_BAR don't need it.
+-                setPackage("cu.axel.smartdock")
++                setPackage(packageName)
+             }
+         context.sendBroadcastAsUser(
+             intent,
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipCoordinator.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipCoordinator.kt
+index 343348a7396c..dbc2e744c44a 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipCoordinator.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipCoordinator.kt
+@@ -85,9 +85,10 @@ constructor(
+     }
+ 
+     private fun reconcile() {
+-        val enabled =
+-            TrayChipManager.getEnabledProviders(context.contentResolver).toSet()
+-        val toDrop = connections.keys.filter { it !in enabled }
++        val enabled = TrayChipManager.getEnabledProviders(context.contentResolver)
++        val enabledSet = enabled.toSet()
++        registry.setProviderOrder(enabled)
++        val toDrop = connections.keys.filter { it !in enabledSet }
+         for (cn in toDrop) {
+             unbind(cn)
+         }
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRegistry.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRegistry.kt
+index 263b0dd7bdfd..33324eb42086 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRegistry.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipRegistry.kt
+@@ -37,14 +37,23 @@ data class PublishedTrayChip(
+ 
+ /**
+  * In-memory registry of TrayChips from granted providers. DesktopStatusBar and the launcher
+- * forwarder both observe [chips].
++ * forwarder both observe [chips]. Provider order follows [setProviderOrder] (Secure grant list).
+  */
+ @SysUISingleton
+ class TrayChipRegistry @Inject constructor() {
+     private val byProvider = linkedMapOf<ComponentName, List<PublishedTrayChip>>()
++    private var providerOrder: List<ComponentName> = emptyList()
+     private val _chips = MutableStateFlow<List<PublishedTrayChip>>(emptyList())
+     val chips: StateFlow<List<PublishedTrayChip>> = _chips.asStateFlow()
+ 
++    /** Class B grant order; unknown providers (e.g. QS bridge) keep relative order after. */
++    @Synchronized
++    fun setProviderOrder(order: List<ComponentName>) {
++        if (providerOrder == order) return
++        providerOrder = order.toList()
++        rebuild()
++    }
++
+     @Synchronized
+     fun setProviderChips(provider: ComponentName, chips: List<TrayChip>) {
+         setProviderChipsWithActive(provider, chips.map { it to true })
+@@ -96,7 +105,15 @@ class TrayChipRegistry @Inject constructor() {
+     }
+ 
+     private fun rebuild() {
++        val orderedKeys = LinkedHashSet<ComponentName>()
++        for (cn in providerOrder) {
++            if (byProvider.containsKey(cn)) orderedKeys.add(cn)
++        }
++        for (cn in byProvider.keys) {
++            orderedKeys.add(cn)
++        }
+         _chips.value =
+-            byProvider.values.flatten().take(TrayChipManager.getMaxChipsGlobal())
++            orderedKeys.flatMap { byProvider[it].orEmpty() }
++                .take(TrayChipManager.getMaxChipsGlobal())
+     }
+ }
+-- 
+2.53.0
+
