@@ -1,0 +1,107 @@
+From 20607fdc9627a91ecfe7464397e423c72f7dfc3f Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Tue, 15 Dec 2026 12:11:18 +0100
+Subject: [PATCH] Taskbar: Reserve tray width so Apps: Center does not flash
+ end-aligned.
+
+When TrayChips (or status) populate after SystemUI reconnects, the tray is
+still narrow/unmeasured for a frame; iconEnd treated the full bar as the apps
+span so center-justified icons looked right-aligned until OnLayoutChange.
+
+Change-Id: I4577c32c94dde0a53f7d4c2dd7ad6231c9b5d821
+---
+ quickstep/res/values/retro_system_bar.xml     |  6 ++++
+ .../launcher3/taskbar/RetroSystemBar.kt       | 33 ++++++++++++++++++-
+ 2 files changed, 38 insertions(+), 1 deletion(-)
+
+diff --git a/quickstep/res/values/retro_system_bar.xml b/quickstep/res/values/retro_system_bar.xml
+index 9381546cac..a44464e507 100644
+--- a/quickstep/res/values/retro_system_bar.xml
++++ b/quickstep/res/values/retro_system_bar.xml
+@@ -21,6 +21,12 @@
+     <!-- Nav buttons are as wide as on the 3.x/4.x tablet system bar. -->
+     <dimen name="retro_system_bar_button_width">80dp</dimen>
+     <dimen name="retro_system_bar_edge_margin">8dp</dimen>
++    <!--
++         Minimum end reserve while the tray is still measuring or TrayChips have not
++         arrived yet. Without this, Apps: Center briefly uses the full bar width and
++         looks end-aligned until the tray grows and OnLayoutChange reflows.
++    -->
++    <dimen name="retro_system_bar_tray_min_reserve">168dp</dimen>
+ 
+     <string name="retro_system_bar_volume_down">Volume down</string>
+     <string name="retro_system_bar_volume_up">Volume up</string>
+diff --git a/quickstep/src/com/android/launcher3/taskbar/RetroSystemBar.kt b/quickstep/src/com/android/launcher3/taskbar/RetroSystemBar.kt
+index 4f483dfa3e..6dda64c401 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/RetroSystemBar.kt
++++ b/quickstep/src/com/android/launcher3/taskbar/RetroSystemBar.kt
+@@ -10,6 +10,8 @@
+ package com.android.launcher3.taskbar
+ 
+ import android.graphics.Rect
++import android.os.SystemProperties
++import android.util.Log
+ import android.view.View
+ import android.view.ViewGroup
+ import com.android.launcher3.R
+@@ -19,6 +21,7 @@ import com.android.launcher3.taskbar.TaskbarNavButtonController.BUTTON_SCREENSHO
+ import com.android.launcher3.taskbar.TaskbarNavButtonController.BUTTON_VOLUME_DOWN
+ import com.android.launcher3.taskbar.TaskbarNavButtonController.BUTTON_VOLUME_UP
+ import kotlin.math.max
++import kotlin.math.min
+ 
+ /**
+  * The tablet "system bar" taskbar layout: nav buttons at the start, optional extra buttons, and a
+@@ -152,6 +155,8 @@ object RetroSystemBar {
+ 
+         val origin = boundsIn(root, taskbarView) ?: return taskbarView.width
+         val gap = taskbarView.resources.getDimensionPixelSize(R.dimen.retro_system_bar_edge_margin)
++        val trayMinReserve =
++            taskbarView.resources.getDimensionPixelSize(R.dimen.retro_system_bar_tray_min_reserve)
+         val width = taskbarView.width
+         // Nav extras (IME / a11y / more) stay INVISIBLE when unused and still reserve 80dp each in
+         // the LinearLayout; only VISIBLE children count for apps gravity.
+@@ -166,7 +171,26 @@ object RetroSystemBar {
+         val navZone = if (rtl) flipGravity(navGravity) else navGravity
+         val justify = if (rtl) flipGravity(appsJustify) else appsJustify
+         val contentLeft = gap
+-        val contentRight = (trayBounds?.left ?: width) - gap
++        // TrayChips (and status) grow the tray leftward after SystemUI reconnects. Until then
++        // trayBounds may be null/narrow; without a min reserve Apps: Center uses nearly the full
++        // bar and looks end-aligned, then snaps when OnLayoutChange reflows.
++        val naturalRight = (trayBounds?.left ?: width) - gap
++        val reservedRight =
++            if (showTray) width - trayMinReserve - gap else width - gap
++        val contentRight = min(naturalRight, reservedRight).coerceAtLeast(gap)
++        if (debugBarLayout) {
++            val jump =
++                lastContentRight >= 0 && kotlin.math.abs(contentRight - lastContentRight) > gap * 2
++            if (jump || trayBounds == null || naturalRight > reservedRight) {
++                Log.i(
++                    TAG,
++                    "iconEnd apps=$appsZone/$justify nav=$navZone trayL=${trayBounds?.left} " +
++                        "naturalR=$naturalRight reservedR=$reservedRight contentR=$contentRight " +
++                        "space=$spaceNeeded width=$width",
++                )
++            }
++        }
++        lastContentRight = contentRight
+         val contentWidth = (contentRight - contentLeft).coerceAtLeast(0)
+         if (contentWidth <= 0) {
+             return spaceNeeded.coerceAtMost(width)
+@@ -254,5 +278,12 @@ object RetroSystemBar {
+     const val GRAVITY_CENTER = "center"
+     const val GRAVITY_END = "end"
+ 
++    private const val TAG = "RetroSystemBar"
++    private val debugBarLayout: Boolean
++        get() = SystemProperties.getBoolean("persist.retro.debug_bar_layout", false)
++
++    /** Last apps contentRight; used only for debug jump detection. */
++    private var lastContentRight: Int = -1
++
+     data class ExtraButton(val type: Int, val drawable: Int, val id: Int)
+ }
+-- 
+2.53.0
+
