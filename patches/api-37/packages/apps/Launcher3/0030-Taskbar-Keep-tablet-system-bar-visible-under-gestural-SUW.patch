@@ -1,0 +1,53 @@
+From 55d2d6fe937cc1e5971c615717139afd86bf0b40 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Wed, 16 Dec 2026 18:32:45 +0100
+Subject: [PATCH] Taskbar: Keep tablet system bar visible under gestural SUW.
+
+RetroSystemBar must not visually stash while Setup Wizard runs or when
+gestural navigation is selected; otherwise Back/tray disappear mid-onboarding.
+
+Change-Id: I18d64acedbddb44f24564857007a5fd7faa58a70
+---
+ .../launcher3/taskbar/TaskbarStashController.java    | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarStashController.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarStashController.java
+index 22aeaad9a7..9ffa2af70c 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarStashController.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarStashController.java
+@@ -376,7 +376,9 @@ public class TaskbarStashController implements TaskbarControllers.LoggableTaskba
+         mTaskbarStashedHandleHintScale = stashedHandleController.getStashedHandleHintScale();
+ 
+         boolean isTransientTaskbar = mActivity.isTransientTaskbar();
+-        boolean isInSetup = !mActivity.isUserSetupComplete() || setupUIVisible;
++        // Keep tablet system bar visible through Setup Wizard (gestural must not stash it).
++        boolean isInSetup = (!mActivity.isUserSetupComplete() || setupUIVisible)
++                && !RetroSystemBar.isEnabled();
+         boolean isStashedInAppAuto = isTransientTaskbar
+                 && !mTaskbarSharedState.getTaskbarWasPinned()
+                 && mTaskbarSharedState.taskbarWasStashedAuto;
+@@ -460,6 +462,11 @@ public class TaskbarStashController implements TaskbarControllers.LoggableTaskba
+         if (!mActivity.isPrimaryDisplay()) {
+             return true;
+         }
++        // Tablet system bar must stay visible (tray + nav zone), including during SUW when
++        // gestural mode is selected. Visual stash collapses it to a handle / nothing.
++        if (RetroSystemBar.isEnabled()) {
++            return false;
++        }
+         return !mActivity.isThreeButtonNav();
+     }
+ 
+@@ -477,7 +484,8 @@ public class TaskbarStashController implements TaskbarControllers.LoggableTaskba
+      * Sets the flag indicating setup UI is visible
+      */
+     protected void setSetupUIVisible(boolean isVisible) {
+-        boolean hideTaskbar = isVisible || !mActivity.isUserSetupComplete();
++        boolean hideTaskbar = (isVisible || !mActivity.isUserSetupComplete())
++                && !RetroSystemBar.isEnabled();
+         updateStateForFlag(FLAG_IN_SETUP, hideTaskbar);
+         updateStateForFlag(FLAG_STASHED_IN_APP_SETUP, hideTaskbar);
+         applyState(hideTaskbar ? 0 : getStashDuration());
+-- 
+2.53.0
+
