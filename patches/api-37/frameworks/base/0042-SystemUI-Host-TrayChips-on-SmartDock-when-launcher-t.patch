@@ -1,0 +1,47 @@
+From 8257d30e692c018e04b149e9a31d2e434c71e109 Mon Sep 17 00:00:00 2001
+From: electrikjesus <electrikjesus@gmail.com>
+Date: Fri, 18 Dec 2026 14:29:41 +0100
+Subject: [PATCH] SystemUI: Host TrayChips on SmartDock when launcher taskbar
+ is disabled.
+
+Dock styles leave bar_tray=1 in retro_ui_applied while stashing Launcher3's
+taskbar, so the mutex treated the hidden launcher tray as host and forwarded
+an empty chip snapshot to SmartDock.
+---
+ .../statusbar/traychips/TrayChipBottomChrome.kt      | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipBottomChrome.kt b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipBottomChrome.kt
+index f9289d445820..85fef07d3776 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipBottomChrome.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/traychips/TrayChipBottomChrome.kt
+@@ -15,15 +15,25 @@ import android.provider.Settings
+ 
+ /**
+  * Bottom-chrome mutex for TrayChip hosts: Launcher taskbar tray vs SmartDock system_tray.
+- * Matches [com.android.launcher3.taskbar.RetroSystemBar.showTray].
++ *
++ * UI Style's `bar_tray` follows [com.android.launcher3.taskbar.RetroSystemBar.showTray], but
++ * SmartDock dock styles also set `persist.bliss.disable_taskbar=true` while leaving
++ * `bar_tray=1` in `retro_ui_applied`. Treating `bar_tray` alone as the launcher host then
++ * sends SmartDock an empty snapshot and leaves chips on a hidden taskbar.
+  */
+ object TrayChipBottomChrome {
+     private const val APPLIED_SETTING = "retro_ui_applied"
+     /** SmartDock.mk / addon default: `persist.bass.sd.enable_tray_chips=true`. */
+     private const val SMARTDOCK_TRAY_CHIPS_PROP = "persist.bass.sd.enable_tray_chips"
++    /** Set by SmartDock [StockDesktop] while a dock style owns bottom chrome. */
++    private const val DISABLE_LAUNCHER_TASKBAR_PROP = "persist.bliss.disable_taskbar"
+ 
+     /** True when the Launcher/taskbar tray should host TrayChips. */
+     fun isLauncherTrayHostEnabled(context: Context): Boolean {
++        // Dock styles stash Launcher3's taskbar; do not let leftover bar_tray steal the mutex.
++        if (SystemProperties.getBoolean(DISABLE_LAUNCHER_TASKBAR_PROP, false)) {
++            return false
++        }
+         val applied =
+             Settings.Secure.getString(context.contentResolver, APPLIED_SETTING).orEmpty()
+         if (applied.isNotEmpty()) {
+-- 
+2.53.0
+
