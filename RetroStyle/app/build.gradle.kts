@@ -11,8 +11,8 @@ android {
         applicationId = "org.retro.style"
         minSdk = 30
         targetSdk = 35
-        versionCode = 11
-        versionName = "2.9"
+        versionCode = 13
+        versionName = "2.11"
     }
 
     buildTypes {
@@ -25,6 +25,12 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
     }
 }
 
